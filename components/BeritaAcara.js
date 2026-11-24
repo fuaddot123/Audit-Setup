@@ -16,7 +16,6 @@ import { barisDisplayHtml, batasTanggalPajangBA, displaySaatAudit, mulaiSetelahB
 import {
   DisplaySection, muatDisplay, muatSkorDisplayBA, simpanDisplay, periksaDisplay,
   barisDisplayBaru, uploadDisplayMedia, hapusDisplayUntukPeriode,
-  resetDisplayUntukCabang,
 } from "./DisplayMonitoring";
 import { listFailedItems, scoreInfo, formatRupiah, getCatsForRecord, isCriticalItem, isLegacyChecklistRecord } from "../lib/sopConfig";
 import { formatRatioPct, formatKesehatanPct } from "../lib/stokConfig";
@@ -762,18 +761,17 @@ export default function BeritaAcara({ profile }) {
     }
   }
 
-  // Reset TOTAL Monitoring Display cabang yang lagi dibuka — terpisah dari
-  // deleteRecord() di atas (yang cuma ngurusin 1 audit). Ini buat auditor
-  // yang mau isi ulang dari nol pakai Impor Excel baru. Konfirmasinya sudah
-  // dua lapis di DisplaySection (window.confirm + ketik nama cabang), jadi
-  // di sini tinggal eksekusi.
+  // Reset Monitoring Display cabang + BULAN yang lagi dibuka — terpisah dari
+  // deleteRecord() di atas (yang ngurusin 1 audit). Buat auditor yang mau isi
+  // ulang bulan ini dari nol pakai Impor Excel baru. Bulan lain TIDAK kesentuh.
+  // Konfirmasinya (menyebut bulannya) ada di DisplaySection.
   async function resetMonitoringDisplay() {
     if (!selectedBranch) return;
     setSaving(true);
     setError(null);
     try {
-      await resetDisplayUntukCabang({
-        branchId: selectedBranch.id,
+      await hapusDisplayUntukPeriode({
+        branchId: selectedBranch.id, period: viewPeriod,
         isolate: profile?.role === "auditor" && viewPeriod >= ISOLATION_START_PERIOD, userId: profile.id,
       });
       // Muat ulang dari server (bukan langsung set kosong) — biar kalau
@@ -1915,6 +1913,7 @@ export default function BeritaAcara({ profile }) {
                 onReset={resetMonitoringDisplay}
                 cabang={selectedBranch.name}
                 tanggalAudit={auditDate}
+                periodeLabel={namaPeriode(viewPeriod)}
               />
             )}
 
@@ -1977,7 +1976,16 @@ function StockSubSection({ title, rows, canEdit, onAdd, onUpdate, onRemove, onUp
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {shown.map(({ row, i }) => {
-            if (row.nexa) return <NexaImportedRow key={i} row={row} canEdit={canEdit} onRemove={() => onRemove(i)} onNote={(v) => onUpdate(i, "keterangan", v)} onPrice={(j, v) => onUpdateBarang(i, j, "harga", v)} />;
+            if (row.nexa) return (
+              <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {/* Status baris Nexa ditentukan AUDITOR, sama seperti baris manual. */}
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  <span>Status pemeriksaan (ditentukan auditor):</span>
+                  <StatusToggle value={row.status} onChange={(v) => onUpdate(i, "status", v)} disabled={!canEdit} okLabel="Lengkap" badLabel="Selisih" />
+                </div>
+                <NexaImportedRow row={row} canEdit={canEdit} onRemove={() => onRemove(i)} onNote={(v) => onUpdate(i, "keterangan", v)} onPrice={(j, v) => onUpdateBarang(i, j, "harga", v)} />
+              </div>
+            );
             const isSelisih = row.status === "Selisih";
             return (
               <div key={i} style={{ display: "grid", gridTemplateColumns: "1.6fr auto 1.8fr auto", gap: 8, alignItems: "center", background: "var(--surface-alt)", padding: "10px 10px 10px 12px", borderRadius: 8, borderLeft: `3px solid ${isSelisih ? "#a32020" : "#1a9e6e55"}` }}>
