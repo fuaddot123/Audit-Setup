@@ -314,6 +314,7 @@ export default function LaporanBulanan({ profile }) {
         brRes, sopCurRes, sopPrevRes, svcCurRes, svcPrevRes,
         kesCurRes, kesPrevRes, keuCurRes, keuPrevRes, invCurRes, invPrevRes, kpiRes, profRes, keuSettingsRes,
         kesTrendRes, svcTrendRes, keuTrendRes, sopTrendRes, invTrendRes, beCurRes, sopHistRes, invHistRes,
+        analisisCurRes,
       ] = await Promise.all([
         supabase.from("branches").select("*").order("name"),
         isoEq(supabase.from("audit_generic").select("*").eq("module", "sop").eq("period", period), period),
@@ -338,6 +339,7 @@ export default function LaporanBulanan({ profile }) {
         // Riwayat 12 bulan SEBELUM bulan ini (buat slide Temuan Berulang)
         isoOr(supabase.from("audit_generic").select("*").eq("module", "sop").gte("period", addMonths(period, -12)).lt("period", period)),
         isoOr(supabase.from("audit_generic").select("*").eq("module", "inventaris").gte("period", addMonths(period, -12)).lt("period", period)),
+        isoEq(supabase.from("audit_generic").select("*").eq("module", "analisis_toko").eq("period", period), period),
       ]);
       const keuSettings = keuSettingsRes.data || { terkendali: 70, efisien: 95, monitoring: 105 };
 
@@ -2177,6 +2179,168 @@ export default function LaporanBulanan({ profile }) {
             });
           });
         }
+      }
+
+      // ── Analisis Toko (khusus cabang yang sudah dikonfirmasi) ──
+      {
+        const analisisByBranch = {};
+        (analisisCurRes.data || [])
+          .filter((r) => selectedBranchIdSet.has(r.branch_id) && r.data?.dikonfirmasi === true)
+          .forEach((r) => {
+            if (isNewerAudit(r, analisisByBranch[r.branch_id], (x) => x.data?.tanggal || x.data?.audit_date || "")) {
+              analisisByBranch[r.branch_id] = r;
+            }
+          });
+
+        const analisisList = branches
+          .map((b) => ({ branch: b, rec: analisisByBranch[b.id] }))
+          .filter((x) => !!x.rec);
+
+        const JENIS_MAP = {
+          bulanan: "Analisis Rutin",
+          pendalaman: "Pendalaman Masalah",
+          tiru_acuan: "Tiru Cabang Acuan",
+        };
+        const STATUS_HIP_MAP = {
+          didukung: { lbl: "DIDUKUNG", color: GREEN },
+          gugur: { lbl: "GUGUR", color: RED },
+          belum: { lbl: "BELUM DIUJI", color: AMBER },
+        };
+
+        analisisList.forEach(({ branch, rec }) => {
+          const d = rec.data || {};
+          const ctx = d.konteks && typeof d.konteks === "object" ? d.konteks : d;
+          const ru = d.rencana && typeof d.rencana === "object"
+            ? d.rencana
+            : (d.rencana_uji && typeof d.rencana_uji === "object" ? d.rencana_uji : d);
+
+          const jenisKey = String(d.jenis || "bulanan");
+          const jenisLbl = JENIS_MAP[jenisKey] || (jenisKey.toLowerCase().includes("khusus") ? "Analisis Khusus" : "Analisis Rutin");
+          const sejakVal = ctx.leaderSejak || ctx.menjabat_sejak || ctx.sejak || "";
+          const leaderLbl = ctx.leader
+            ? `${ctx.leader}${sejakVal ? ` (sejak ${sejakVal})` : ""}`
+            : "\u2014";
+          const usiaVal = ctx.usiaToko || ctx.usia_toko || "";
+          const stafVal = ctx.jumlahStaf || ctx.jumlah_staf || ctx.staf || "";
+          const ubahVal = ctx.perubahan || ctx.perubahan_terakhir || "";
+          const metaParts = [
+            usiaVal ? `Usia/ukuran: ${usiaVal}${ctx.ukuran ? ` (${ctx.ukuran})` : ""}` : (ctx.ukuran ? `Ukuran: ${ctx.ukuran}` : ""),
+            stafVal ? `${stafVal} staf` : "",
+            ubahVal ? `Perubahan: ${ubahVal}` : "",
+          ].filter(Boolean);
+
+          const s = newSlide();
+          addGradientHeader(s, 1.15);
+          s.addText(`ANALISIS TOKO \u2014 ${branch.name.toUpperCase()}`, { x: 0.4, y: 0.14, w: 8.5, h: 0.44, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText([
+            { text: jenisLbl, options: { fontSize: 10.5, bold: true, color: GOLD } },
+            { text: `   |   Leader: ${leaderLbl}`, options: { fontSize: 10.5, color: "E4DCFF" } },
+            ...(metaParts.length ? [{ text: `   |   ${metaParts.join(" \u00b7 ")}`, options: { fontSize: 9.8, color: "CFC7E6" } }] : []),
+          ], { x: 0.4, y: 0.68, w: 8.5, h: 0.36, margin: 0 });
+          s.addText(periodeLabel(period), { x: 8.6, y: 0.3, w: 2.35, h: 0.4, fontSize: 13, color: GOLD, align: "right", margin: 0 });
+          s.addShape(pptx.ShapeType.rect, { x: 11.05, y: 0.28, w: 0.014, h: 0.44, fill: { color: "6b5f96" } });
+          addLogo(s, 11.3, 0.18);
+
+          // ── Kiri Atas: Kesimpulan ──
+          const lx = 0.4, lw = 6.15;
+          const keyakinanLbl = d.keyakinan === "fakta" ? "FAKTA TERVERIFIKASI" : "DUGAAN TERUJI";
+          s.addShape(pptx.ShapeType.roundRect, { x: lx, y: 1.32, w: lw, h: 2.25, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "E4DFF2", width: 1 } });
+          s.addShape(pptx.ShapeType.rect, { x: lx, y: 1.32, w: 0.06, h: 2.25, fill: { color: PURPLE } });
+          s.addText(`\u{1F4CB}  KESIMPULAN (${keyakinanLbl})`, { x: lx + 0.2, y: 1.44, w: lw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
+          s.addText((d.kesimpulan || d.pola || "").trim() || "Belum ada ringkasan kesimpulan.", {
+            x: lx + 0.2, y: 1.82, w: lw - 0.35, h: 1.62, fontSize: 10.5, color: "222222", valign: "top", margin: 0,
+          });
+
+          // ── Kiri Bawah: Hipotesis & Hasil Uji ──
+          s.addShape(pptx.ShapeType.roundRect, { x: lx, y: 3.72, w: lw, h: 3.1, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "E4DFF2", width: 1 } });
+          s.addShape(pptx.ShapeType.rect, { x: lx, y: 3.72, w: 0.06, h: 3.1, fill: { color: GOLD } });
+          s.addText("\u{1F50D}  HIPOTESIS & HASIL UJI", { x: lx + 0.2, y: 3.84, w: lw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
+
+          const hipotesisList = (Array.isArray(d.hipotesis) ? d.hipotesis : [])
+            .filter((h) => (h.teks || h.pernyataan || h.hipotesis || "").trim())
+            .slice(0, 3);
+          if (hipotesisList.length) {
+            hipotesisList.forEach((h, idx) => {
+              const hy = 4.22 + idx * 0.84;
+              const stmt = (h.teks || h.pernyataan || h.hipotesis || "\u2014").trim();
+              const stKey = String(h.status || "belum").toLowerCase();
+              const stInfo = STATUS_HIP_MAP[stKey] || (stKey.includes("dukung")
+                ? { lbl: "DIDUKUNG", color: GREEN }
+                : stKey.includes("gugur") || stKey.includes("tolak")
+                  ? { lbl: "GUGUR", color: RED }
+                  : { lbl: "BELUM DIUJI", color: AMBER });
+              s.addShape(pptx.ShapeType.roundRect, { x: lx + 0.2, y: hy, w: 1.25, h: 0.26, rectRadius: 0.05, fill: { color: stInfo.color } });
+              s.addText(stInfo.lbl, { x: lx + 0.2, y: hy, w: 1.25, h: 0.26, fontSize: 8, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
+              s.addText(stmt, { x: lx + 1.55, y: hy - 0.02, w: lw - 1.75, h: 0.34, fontSize: 9.8, bold: true, color: "222222", valign: "top", margin: 0 });
+              if (h.bukti && String(h.bukti).trim()) {
+                s.addText(`Bukti: ${String(h.bukti).trim()}`, { x: lx + 0.2, y: hy + 0.34, w: lw - 0.38, h: 0.4, fontSize: 9, color: "555555", valign: "top", margin: 0 });
+              }
+            });
+          } else {
+            s.addText("Tidak ada hipotesis yang diuji pada kunjungan ini.", { x: lx + 0.2, y: 4.25, w: lw - 0.35, h: 0.4, fontSize: 10, italic: true, color: GREY, margin: 0 });
+          }
+
+          // ── Kanan Atas: Rencana Uji ──
+          const rx = 6.78, rw = 6.15;
+          s.addShape(pptx.ShapeType.roundRect, { x: rx, y: 1.32, w: rw, h: 3.35, rectRadius: 0.08, fill: { color: "F4F1FC" }, line: { color: "DCD4F2", width: 1 } });
+          s.addShape(pptx.ShapeType.rect, { x: rx, y: 1.32, w: 0.06, h: 3.35, fill: { color: GREEN } });
+          s.addText("\u{1F3AF}  RENCANA UJI KEBIASAAN BARU", { x: rx + 0.2, y: 1.44, w: rw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
+
+          const durasiRaw = String(ru.durasi || "").trim();
+          const durasiFmt = durasiRaw ? (/^\d+$/.test(durasiRaw) ? `${durasiRaw} minggu` : durasiRaw) : "\u2014";
+          const rencanaRows = [
+            { lbl: "Kebiasaan yang dicoba", val: (ru.dipilih || ru.kebiasaan || "").trim() || "\u2014" },
+            { lbl: "Pendamping", val: (ru.pendamping || "").trim() || "\u2014" },
+            { lbl: "Durasi uji", val: durasiFmt },
+            { lbl: "Ukuran berhasil", val: (ru.ukuran || ru.ukuran_berhasil || "").trim() || "\u2014" },
+          ];
+          rencanaRows.forEach((item, idx) => {
+            const ry = 1.84 + idx * 0.68;
+            s.addText(item.lbl.toUpperCase(), { x: rx + 0.2, y: ry, w: rw - 0.35, h: 0.2, fontSize: 8, bold: true, color: "7A6FA3", margin: 0 });
+            s.addText(item.val, { x: rx + 0.2, y: ry + 0.2, w: rw - 0.35, h: 0.42, fontSize: 9.8, bold: idx === 0, color: "222222", valign: "top", margin: 0 });
+          });
+
+          // ── Kanan Bawah: Permintaan ke Bos ──
+          s.addShape(pptx.ShapeType.roundRect, { x: rx, y: 4.82, w: rw, h: 2.0, rectRadius: 0.08, fill: { color: "FDF8EC" }, line: { color: "F2E2BC", width: 1 } });
+          s.addShape(pptx.ShapeType.rect, { x: rx, y: 4.82, w: 0.06, h: 2.0, fill: { color: AMBER } });
+          s.addText("\u{1F4E2}  YANG DIMINTA DARI BOS / PUSAT", { x: rx + 0.2, y: 4.94, w: rw - 0.35, h: 0.3, fontSize: 11, bold: true, color: AMBER, margin: 0 });
+          const mintaBos = (d.diminta || d.permintaan_bos || d.minta_bos || d.dukungan_pusat || "").trim();
+          s.addText(mintaBos || "Tidak ada permintaan eskalasi ke pusat \u2014 ditangani di tingkat cabang.", {
+            x: rx + 0.2, y: 5.32, w: rw - 0.35, h: 1.38, fontSize: 10.5, color: mintaBos ? "222222" : "666666", italic: !mintaBos, valign: "top", margin: 0,
+          });
+
+          // ── Footer: Batas Bukti (identitas sales tetap tersamar) ──
+          const wawancaraArr = Array.isArray(d.wawancara) ? d.wawancara : [];
+          const orangAktif = wawancaraArr.filter((w) =>
+            Object.values(w.jawaban || {}).some((j) => j?.teks && String(j.teks).trim()) || (w.tambahan && String(w.tambahan).trim())
+          );
+          const leaderCount = orangAktif.filter((w) => String(w.peran || "").toLowerCase() === "leader").length;
+          const salesCount = orangAktif.filter((w) => String(w.peran || "").toLowerCase() !== "leader").length;
+
+          const setSumber = new Set();
+          (Array.isArray(d.fakta) ? d.fakta : []).forEach((f) => {
+            if (f?.isi && String(f.isi).trim() && f?.sumber) setSumber.add(f.sumber);
+          });
+          if (orangAktif.length) setSumber.add("Wawancara");
+          const sumberList = [...setSumber];
+
+          const tglKunjungan = d.tanggal || d.audit_date || "";
+          const narasumberParts = [];
+          if (leaderCount) narasumberParts.push(`${leaderCount} leader`);
+          if (salesCount) narasumberParts.push(`${salesCount} sales`);
+
+          const batasBukti = d.batas_bukti || [
+            tglKunjungan ? `Kunjungan ${shortDate2(tglKunjungan)}` : "1 kunjungan",
+            `${sumberList.length} jenis sumber (${sumberList.join(", ") || "belum tercatat"})`,
+            narasumberParts.length ? `Diwawancarai: ${narasumberParts.join(" & ")}` : "Tanpa wawancara staf",
+          ].join("   \u00b7   ");
+
+          s.addShape(pptx.ShapeType.roundRect, { x: 0.4, y: 6.96, w: 12.15, h: 0.38, rectRadius: 0.06, fill: { color: "EEEAFB" } });
+          s.addText([
+            { text: "BATAS BUKTI:  ", options: { bold: true, color: PURPLE } },
+            { text: batasBukti, options: { color: "444444" } },
+          ], { x: 0.55, y: 6.96, w: 11.85, h: 0.38, fontSize: 9.2, valign: "middle", margin: 0 });
+        });
       }
 
       // ── Kesimpulan & Rekomendasi Audit (digabung jadi 1 slide) ──
