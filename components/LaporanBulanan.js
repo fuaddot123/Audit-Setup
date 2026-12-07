@@ -69,26 +69,6 @@ function resolveEntry(moduleKey, branchId, grouped, choices) {
   return [...entries].sort((a, b) => (dateOfEntry(moduleKey, b) || "").localeCompare(dateOfEntry(moduleKey, a) || "") || (b.created_at || "").localeCompare(a.created_at || ""))[0];
 }
 
-// Rasio gabungan Service Ratio efektif: pakai field `ratio` kalau ada, tapi kalau data sudah
-// format baru (ratio_laptop & ratio_aksesoris) tanpa `ratio` gabungan, hitung dari unit/rasio
-// split biar nggak kebaca 0.00% palsu.
-function effectiveSvcRatio(data) {
-  if (!data || data.tidak_visit) return null;
-  if (data.ratio != null && data.ratio !== "") return Number(data.ratio) || 0;
-  const hasLaptop = data.ratio_laptop != null && data.ratio_laptop !== "";
-  const hasAks = data.ratio_aksesoris != null && data.ratio_aksesoris !== "";
-  if (hasLaptop || hasAks) {
-    const unitL = Number(data.total_unit_laptop) || 0;
-    const unitA = Number(data.total_unit_aksesoris) || 0;
-    if (unitL + unitA > 0) {
-      return ((Number(data.laptop) || 0) + (Number(data.aksesoris) || 0)) / (unitL + unitA);
-    }
-    if (hasLaptop && hasAks) return ((Number(data.ratio_laptop) || 0) + (Number(data.ratio_aksesoris) || 0)) / 2;
-    return Number(hasLaptop ? data.ratio_laptop : data.ratio_aksesoris) || 0;
-  }
-  return 0;
-}
-
 // ── Kalkulasi Kepatuhan SOP gabungan (4 sumber) — sama persis formula di SopKepatuhan.js ──
 const BASELINE = 150;
 // Sama persis dengan pola threshold di components/sop/SopKepatuhan.js
@@ -146,22 +126,6 @@ function computeKeuStatus(entry, settings) {
   else if (posisi * 100 <= settings.monitoring) { indikator = "Monitoring"; tone = "warn"; }
   else { indikator = "Tindak Lanjut"; tone = "bad"; }
   return { sisa, posisi, indikator, tone };
-}
-
-// Hapus karakter kontrol XML 1.0 yang ilegal (\x00-\x08, \x0B, \x0C, \x0E-\x1F) & lone surrogates
-// supaya file .pptx tidak pernah dianggap corrupt ("[Repaired]") oleh PowerPoint.
-function cleanXmlText(val) {
-  if (typeof val !== "string") return val;
-  return val
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
-    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g, "");
-}
-function sanitizeTextArg(arg) {
-  if (typeof arg === "string") return cleanXmlText(arg);
-  if (Array.isArray(arg)) {
-    return arg.map((item) => (item && typeof item === "object" ? { ...item, text: cleanXmlText(item.text) } : cleanXmlText(item)));
-  }
-  return arg;
 }
 
 // Load pptxgenjs langsung dari CDN (bukan lewat npm/webpack) — biar nggak
@@ -350,7 +314,6 @@ export default function LaporanBulanan({ profile }) {
         brRes, sopCurRes, sopPrevRes, svcCurRes, svcPrevRes,
         kesCurRes, kesPrevRes, keuCurRes, keuPrevRes, invCurRes, invPrevRes, kpiRes, profRes, keuSettingsRes,
         kesTrendRes, svcTrendRes, keuTrendRes, sopTrendRes, invTrendRes, beCurRes, sopHistRes, invHistRes,
-        analisisCurRes,
       ] = await Promise.all([
         supabase.from("branches").select("*").order("name"),
         isoEq(supabase.from("audit_generic").select("*").eq("module", "sop").eq("period", period), period),
@@ -375,7 +338,6 @@ export default function LaporanBulanan({ profile }) {
         // Riwayat 12 bulan SEBELUM bulan ini (buat slide Temuan Berulang)
         isoOr(supabase.from("audit_generic").select("*").eq("module", "sop").gte("period", addMonths(period, -12)).lt("period", period)),
         isoOr(supabase.from("audit_generic").select("*").eq("module", "inventaris").gte("period", addMonths(period, -12)).lt("period", period)),
-        isoEq(supabase.from("audit_generic").select("*").eq("module", "analisis_toko").eq("period", period), period),
       ]);
       const keuSettings = keuSettingsRes.data || { terkendali: 70, efisien: 95, monitoring: 105 };
 
@@ -423,24 +385,7 @@ export default function LaporanBulanan({ profile }) {
         });
       }
       const kesTrend = monthlyAvg(kesTrendRes.data || [], "kesehatan_pct", true, "kes");
-      const svcTrend = trendPeriods.map((p) => {
-        const inMonth = (svcTrendRes.data || []).filter((r) => r.period === p && selectedBranchIdSet.has(r.branch_id));
-        const byBranch = {};
-        const dateOf = (rec) => rec.data?.audit_date || "";
-        inMonth.forEach((r) => { const key = r.branch_id; if (isNewerAudit(r, byBranch[key], dateOf)) byBranch[key] = r; });
-        if (p === period) {
-          Object.keys(byBranch).forEach((branchId) => {
-            const chosenId = choices[`${branchId}|svc`];
-            if (!chosenId) return;
-            const match = inMonth.find((r) => String(r.branch_id) === String(branchId) && String(r.id) === String(chosenId));
-            if (match) byBranch[branchId] = match;
-          });
-        }
-        const valid = Object.values(byBranch).filter((r) => r.data && !r.data.tidak_visit && !r.data.cabang_baru);
-        if (!valid.length) return null;
-        const vals = valid.map((r) => effectiveSvcRatio(r.data)).filter((v) => v !== null);
-        return vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
-      });
+      const svcTrend = monthlyAvg(svcTrendRes.data || [], "ratio", true, "svc");
       // Tren KHUSUS Laptop/Aksesoris — dipisah dari svcTrend di atas, dan sengaja EXCLUDE audit
       // lama (pre-split) biar bulan lama nggak kebaca "0%" palsu (monthlyAvg generik nganggep
       // field kosong = 0, padahal maksudnya "belum ada data buat metrik ini").
@@ -605,8 +550,8 @@ export default function LaporanBulanan({ profile }) {
         const sopScore = sopCur && !tidakVisitSOP ? calcWeightedFromRecord(sopCur.data) : null;
         const sopScorePrev = sopPrev && !sopPrev.data?.tidak_visit ? calcWeightedFromRecord(sopPrev.data) : null;
 
-        const svcRatio = svcCur && !svcCur.data?.tidak_visit ? effectiveSvcRatio(svcCur.data) : null;
-        const svcRatioPrev = svcPrev && !svcPrev.data?.tidak_visit ? effectiveSvcRatio(svcPrev.data) : null;
+        const svcRatio = svcCur && !svcCur.data?.tidak_visit ? Number(svcCur.data?.ratio) || 0 : null;
+        const svcRatioPrev = svcPrev && !svcPrev.data?.tidak_visit ? Number(svcPrev.data?.ratio) || 0 : null;
         // Detail lengkap Service Ratio (buat tabel per-cabang di slide) — bulan ini & bulan lalu.
         // Data BARU (udah dipisah Laptop/Aksesoris): pakai laptop/aksesoris/total_unit_laptop/
         // total_unit_aksesoris/ratio_laptop/ratio_aksesoris. Data LAMA (sebelum dipisah): cuma
@@ -628,7 +573,7 @@ export default function LaporanBulanan({ profile }) {
             // Field lama, cuma keisi kalau ini record legacy — buat tampilin data lama apa adanya.
             stokService: Number(rec.data?.stok_service) || 0,
             totalUnit: Number(rec.data?.total_unit_cabang) || 0,
-            ratio: effectiveSvcRatio(rec.data) || 0,
+            ratio: Number(rec.data?.ratio) || 0,
           };
         };
         const svcCurDetail = svcDetail(svcCur);
@@ -733,20 +678,22 @@ export default function LaporanBulanan({ profile }) {
       const kondisiPerhatian = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Cukup").length;
       const kondisiBerisiko = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Perlu Perbaikan").length;
 
-      // Temuan domain: kategori dengan gagal terbanyak company-wide (dipakai di slide rekomendasi).
-      // Pakai listFailedItems() biar hanya kategori yang benar-benar punya temuan (>0) yang masuk
-      // dan label kategori otomatis sesuai versi checklist (lama vs baru).
+      // Temuan domain: kategori dengan gagal terbanyak company-wide (dipakai di slide rekomendasi)
       const catFailCount = {};
       auditedRows.forEach((r) => {
-        listFailedItems(r.sopCur?.data).forEach(({ catLabel }) => {
-          const lbl = catLabel || "Lainnya";
-          catFailCount[lbl] = (catFailCount[lbl] || 0) + 1;
+        const cats = r.sopCur?.data?.cats || {};
+        Object.keys(cats).forEach((catId) => {
+          const bd = cats[catId];
+          const fail = (bd.total || 0) - (bd.score || 0);
+          catFailCount[catId] = (catFailCount[catId] || 0) + fail;
         });
       });
+      const catLabelMap = {};
+      CATS.forEach((c) => { catLabelMap[c.id] = c.label; });
       const topDomain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 2)
-        .map(([lbl, n]) => `${lbl} (${n} temuan)`);
+        .map(([id, n]) => `${catLabelMap[id] || id} (${n} temuan)`);
       const top5Domain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
-        .map(([lbl]) => lbl);
+        .map(([id]) => catLabelMap[id] || id);
 
       // Temuan terbanyak: item checklist SPESIFIK (bukan kategori) yang paling sering gagal,
       // dihitung dari cabang-cabang yang lolos filter (`auditedRows`, sudah sesuai pilihan auditor).
@@ -778,7 +725,7 @@ export default function LaporanBulanan({ profile }) {
       const kepatuhanRows = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru);
       const kepatuhanAvg = kepatuhanRows.length ? kepatuhanRows.reduce((s, r) => s + r.kepatuhan, 0) / kepatuhanRows.length : null;
 
-      const totalTemuanKepatuhan = rows.filter((r) => r.totalTemuanBranch !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + r.totalTemuanBranch, 0);
+      const totalTemuanKepatuhan = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + Math.round((1 - r.kepatuhan) * BASELINE), 0);
 
       const rankedSOP = [...auditedRows].filter((r) => !r.sopCur?.data?.cabang_baru).sort((a, b) => b.sopScore - a.sopScore);
 
@@ -789,33 +736,11 @@ export default function LaporanBulanan({ profile }) {
       const pptx = new PptxGenJS();
       pptx.layout = "LAYOUT_WIDE";
       pptx.author = "KLA Radar";
-      pptx.title = cleanXmlText(`Laporan Audit Internal ${periodeLabel(period)}`);
+      pptx.title = `Laporan Audit Internal ${periodeLabel(period)}`;
 
       const allSlideRefs = [];
       function newSlide() {
         const s = pptx.addSlide();
-        const origAddText = s.addText.bind(s);
-        s.addText = (txt, opts) => origAddText(sanitizeTextArg(txt), opts);
-        const origAddTable = s.addTable.bind(s);
-        s.addTable = (tblRows, opts) => origAddTable(
-          (tblRows || []).map((row) => (row || []).map((cell) => (cell && typeof cell === "object" ? { ...cell, text: sanitizeTextArg(cell.text) } : sanitizeTextArg(cell)))),
-          opts
-        );
-        const origAddShape = s.addShape.bind(s);
-        s.addShape = (shapeType, opts) => {
-          if (opts && ((typeof opts.w === "number" && opts.w <= 0) || (typeof opts.h === "number" && opts.h <= 0))) return s;
-          return origAddShape(shapeType, opts);
-        };
-        const origAddChart = s.addChart.bind(s);
-        s.addChart = (chartType, data, opts) => {
-          const safeData = (data || []).map((ser) => ({
-            ...ser,
-            name: cleanXmlText(ser.name || ""),
-            labels: (ser.labels || []).map((l) => cleanXmlText(String(l ?? ""))),
-            values: (ser.values || []).map((v) => (typeof v === "number" && Number.isFinite(v) ? v : 0)),
-          }));
-          return origAddChart(chartType, safeData, opts);
-        };
         allSlideRefs.push(s);
         return s;
       }
@@ -890,7 +815,7 @@ export default function LaporanBulanan({ profile }) {
       // Chart tren garis 6 bulan terakhir — dipakai bareng di slide Kesehatan Stok, Service Ratio, Audit Keuangan.
       // trendArr: array 6 nilai (fraksi 0-1) sejajar sama trendPeriods, null kalau bulan itu nggak ada data.
       function addTrendChart(s, x, y, w, h, trendArr, decimals) {
-        const points = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr[i] })).filter((pt) => pt.value !== null && Number.isFinite(pt.value));
+        const points = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr[i] })).filter((pt) => pt.value !== null);
         if (points.length < 2) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
@@ -899,8 +824,7 @@ export default function LaporanBulanan({ profile }) {
         const vMin = Math.min(...vals), vMax = Math.max(...vals);
         const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.5 : 3);
         const axisMin = Math.max(0, Math.floor(vMin - pad));
-        const rawAxisMax = Math.ceil(vMax + pad);
-        const axisMax = rawAxisMax <= axisMin ? axisMin + (decimals > 0 ? 1 : 5) : rawAxisMax;
+        const axisMax = Math.ceil(vMax + pad);
         const cx = x + 0.05, cy = y + 0.05, cw = w - 0.1, ch = h - 0.1;
         const labels = points.map((pt) => pt.label);
         const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
@@ -940,12 +864,10 @@ export default function LaporanBulanan({ profile }) {
       // addTrendChart di atas (yang dipake banyak slide lain: Kesehatan/Keuangan/SOP), biar
       // nggak ada resiko ganggu slide lain kalau ada yang salah di sini.
       function addTrendChartDual(s, x, y, w, h, trendArr1, trendArr2, label1, label2, decimals, fallbackArr) {
-        // Saring hanya bulan yang punya kedua data valid & finite agar chart XML tidak pernah
-        // berisi <c:v>null</c:v> yang membuat PowerPoint menandai file rusak ("[Repaired]").
-        const activeIdx = trendPeriods
-          .map((_, i) => i)
-          .filter((i) => trendArr1[i] !== null && Number.isFinite(trendArr1[i]) && trendArr2[i] !== null && Number.isFinite(trendArr2[i]));
-        if (activeIdx.length < 2) {
+        const pts1 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr1[i] }));
+        const pts2 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr2[i] }));
+        const bothValid = pts1.filter((pt, i) => pt.value !== null && pts2[i].value !== null);
+        if (bothValid.length < 2) {
           // Belum ada 2 bulan data format baru (Laptop/Aksesoris terpisah) — daripada kotak
           // kosong pas presentasi transisi, tampilin garis TUNGGAL dari data gabungan lama
           // (kalau ada cukup), dikasih catatan biar jelas ini masih data lama. Otomatis ganti
@@ -958,15 +880,14 @@ export default function LaporanBulanan({ profile }) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
         }
-        const labels = activeIdx.map((i) => shortMonth(trendPeriods[i]));
-        const vals1 = activeIdx.map((i) => Number((trendArr1[i] * 100).toFixed(decimals)));
-        const vals2 = activeIdx.map((i) => Number((trendArr2[i] * 100).toFixed(decimals)));
-        const allVals = [...vals1, ...vals2];
+        const labels = trendPeriods.map((p) => shortMonth(p));
+        const vals1 = trendPeriods.map((p, i) => trendArr1[i] === null ? null : Number((trendArr1[i] * 100).toFixed(decimals)));
+        const vals2 = trendPeriods.map((p, i) => trendArr2[i] === null ? null : Number((trendArr2[i] * 100).toFixed(decimals)));
+        const allVals = [...vals1, ...vals2].filter((v) => v !== null);
         const vMin = Math.min(...allVals), vMax = Math.max(...allVals);
         const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.05 : 3);
         const axisMin = Math.max(0, Math.floor((vMin - pad) * 100) / 100);
-        const rawAxisMax = Math.ceil((vMax + pad) * 100) / 100;
-        const axisMax = rawAxisMax <= axisMin ? axisMin + (decimals > 0 ? 0.1 : 5) : rawAxisMax;
+        const axisMax = Math.ceil((vMax + pad) * 100) / 100;
         const cx = x + 0.05, cy = y + 0.05, cw = w - 0.1, ch = h - 0.1;
         const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
 
@@ -991,20 +912,6 @@ export default function LaporanBulanan({ profile }) {
           catGridLine: { style: "none" },
           chartArea: { fill: { color: "1A1530" } }, plotArea: { fill: { color: "1A1530" } },
         });
-      }
-
-      // Bagi baris tabel jadi beberapa halaman kalau jumlah cabang banyak (biar nggak kepotong di bawah slide).
-      function paginateTable(dataRows, footerRow, maxRowsPerPage = 16) {
-        if (dataRows.length <= maxRowsPerPage) {
-          return [[...dataRows, ...(footerRow ? [footerRow] : [])]];
-        }
-        const pages = [];
-        for (let i = 0; i < dataRows.length; i += maxRowsPerPage) {
-          const chunk = dataRows.slice(i, i + maxRowsPerPage);
-          const isLast = i + maxRowsPerPage >= dataRows.length;
-          pages.push(isLast && footerRow ? [...chunk, footerRow] : chunk);
-        }
-        return pages;
       }
 
       function addGradientBackground(slide) {
@@ -1194,59 +1101,46 @@ export default function LaporanBulanan({ profile }) {
           { text: "Indikator", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
           { text: "% Sehat", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
         ];
-        function kesTablePages(detailKey) {
+        function kesTableRows(detailKey) {
           const body = kesRowsPrevAll.map((r, i) => {
             const d = r[detailKey];
-            if (!d || !d.hasData) {
-              return [
-                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
-                { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
-                { text: "Belum ada data", options: { colspan: 5, fontSize: 10, italic: true, align: "center", fill: { color: "F4F3F8" }, color: "888888" } },
-              ];
-            }
-            if (d.tidakVisit) {
+            if (!d || !d.hasData || d.tidakVisit) {
               return [
                 { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
                 { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
                 { text: "TIDAK VISIT", options: { colspan: 5, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
               ];
             }
-            const isBaru = d.cabangBaru;
             const info = kesehatanStatusInfo(d.pct);
             return [
               { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
-              { text: isBaru ? `\u2b50 ${r.branch.name}` : r.branch.name, options: { fontSize: 10.5, bold: true } },
+              { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
               { text: String(d.skorTemuan), options: { fontSize: 10.5, align: "center" } },
               { text: String(d.skorRugi), options: { fontSize: 10.5, align: "center" } },
               { text: String(d.skorTotal), options: { fontSize: 10.5, align: "center", bold: true } },
-              isBaru
-                ? { text: "CABANG BARU", options: { fontSize: 9.5, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
-                : { text: info.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: info.color.replace("#", "") } } },
+              { text: info.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: info.color.replace("#", "") } } },
               { text: `${textBar(d.pct)}  ${Math.round(d.pct * 100)}%`, options: { fontSize: 9, align: "center", bold: true, color: d.pct < 0.5 ? RED : "1a9e6e" } },
             ];
           });
-          const validDetails = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.cabangBaru);
-          const avgPct = validDetails.length ? validDetails.reduce((s, d) => s + d.pct, 0) / validDetails.length : 0;
-          const totalSkor = validDetails.reduce((s, d) => s + d.skorTotal, 0);
-          const footer = [
+          const validPct = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).map((d) => d.pct);
+          const avgPct = validPct.length ? validPct.reduce((s, v) => s + v, 0) / validPct.length : 0;
+          const totalSkor = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).reduce((s, d) => s + d.skorTotal, 0);
+          body.push([
             { text: "TOTAL / RATA-RATA", options: { colspan: 4, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: String(totalSkor), options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
             { text: "", options: { fill: { color: PURPLE } } },
             { text: `${Math.round(avgPct * 100)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
-          ];
-          return paginateTable(body, footer, 16);
+          ]);
+          return body;
         }
 
         function kesTableSlide(labelBulan, periodLbl, detailKey) {
-          const pages = kesTablePages(detailKey);
-          pages.forEach((pageRows, pgIdx) => {
-            const s = newSlide();
-            addGradientHeader(s, 0.85);
-            s.addText("KESEHATAN STOK CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
-            s.addText(`${labelBulan} \u2014 ${periodLbl}${pages.length > 1 ? ` (${pgIdx + 1}/${pages.length})` : ""}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
-            addLogo(s, 11.3, 0.18);
-            s.addTable([kesTh].concat(pageRows), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 3.2, 1.7, 1.4, 1.5, 2.1, 2.1], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
-          });
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("KESEHATAN STOK CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([kesTh].concat(kesTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 3.2, 1.7, 1.4, 1.5, 2.1, 2.1], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         kesTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kesPrevDetail");
         kesTableSlide("BULAN INI", periodeLabel(period), "kesCurDetail");
@@ -1457,35 +1351,25 @@ export default function LaporanBulanan({ profile }) {
           { text: "Ratio Aksesoris", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
           { text: "Status", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
         ];
-        function svcTablePages(detailKey) {
+        function svcTableRows(detailKey) {
           const body = svcRowsAll.map((r, i) => {
             const d = r[detailKey];
-            if (!d || !d.hasData) {
-              return [
-                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
-                { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
-                { text: "Belum ada data", options: { colspan: 3, fontSize: 10, italic: true, align: "center", fill: { color: "F4F3F8" }, color: "888888" } },
-              ];
-            }
-            if (d.tidakVisit) {
+            if (!d || !d.hasData || d.tidakVisit) {
               return [
                 { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
                 { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
                 { text: "TIDAK VISIT", options: { colspan: 3, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
               ];
             }
-            const isBaru = d.cabangBaru;
             if (d.isLegacy) {
               // Data lama (sebelum dipisah Laptop/Aksesoris) — tampilin apa adanya, jangan
               // direkonstruksi jadi 2 angka yang sebenernya nggak ada.
               const infoLegacy = serviceStatusInfo(d.ratio);
               return [
                 { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
-                { text: isBaru ? `\u2b50 ${r.branch.name}` : r.branch.name, options: { fontSize: 10.5, bold: true } },
+                { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
                 { text: `Data lama (gabungan): ${(d.ratio * 100).toFixed(2)}%`, options: { colspan: 2, fontSize: 9.5, italic: true, align: "center", color: "888888" } },
-                isBaru
-                  ? { text: "CABANG BARU", options: { fontSize: 9.5, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
-                  : { text: infoLegacy.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: infoLegacy.color.replace("#", "") } } },
+                { text: infoLegacy.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: infoLegacy.color.replace("#", "") } } },
               ];
             }
             const infoLaptop = laptopStatusInfo(d.ratioLaptop);
@@ -1497,40 +1381,35 @@ export default function LaporanBulanan({ profile }) {
               : infoLaptop;
             return [
               { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
-              { text: isBaru ? `\u2b50 ${r.branch.name}` : r.branch.name, options: { fontSize: 10.5, bold: true } },
+              { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
               { text: `${(d.ratioLaptop * 100).toFixed(2)}%`, options: { fontSize: 10.5, align: "center", bold: true, color: infoLaptop.color.replace("#", "") } },
               { text: `${(d.ratioAksesoris * 100).toFixed(2)}%`, options: { fontSize: 10.5, align: "center", bold: true, color: infoAksesoris.color.replace("#", "") } },
-              isBaru
-                ? { text: "CABANG BARU", options: { fontSize: 9.5, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
-                : { text: worstInfo.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: worstInfo.color.replace("#", "") } } },
+              { text: worstInfo.lbl, options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: worstInfo.color.replace("#", "") } } },
             ];
           });
-          const valid = svcRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.isLegacy && !d.cabangBaru);
+          const valid = svcRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.isLegacy);
           const avgLaptop = valid.length ? valid.reduce((s2, d) => s2 + d.ratioLaptop, 0) / valid.length : null;
           const avgAksesoris = valid.length ? valid.reduce((s2, d) => s2 + d.ratioAksesoris, 0) / valid.length : null;
           // Kalau nggak ada data format baru sama sekali bulan ini (semua masih "Data lama"),
           // rata-ratanya harus keliatan "belum ada data" — bukan "0.00%" (itu keliatan kayak
           // beneran sempurna 0%, padahal maksudnya emang belum ada yang bisa dirata-ratain).
-          const footer = [
+          body.push([
             { text: "RATA-RATA", options: { colspan: 2, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: avgLaptop === null ? "\u2014" : `${(avgLaptop * 100).toFixed(2)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
             { text: avgAksesoris === null ? "\u2014" : `${(avgAksesoris * 100).toFixed(2)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
             { text: "", options: { fill: { color: PURPLE } } },
-          ];
-          return paginateTable(body, footer, 16);
+          ]);
+          return body;
         }
 
         function svcTableSlide(labelBulan, periodLbl, detailKey) {
-          const pages = svcTablePages(detailKey);
-          pages.forEach((pageRows, pgIdx) => {
-            const s = newSlide();
-            addGradientHeader(s, 0.85);
-            s.addText("SERVICE RATIO CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
-            s.addText(`${labelBulan} \u2014 ${periodLbl}${pages.length > 1 ? ` (${pgIdx + 1}/${pages.length})` : ""}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
-            addLogo(s, 11.3, 0.18);
-            s.addTable([svcTh].concat(pageRows), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 4.0, 2.6, 2.6, 2.8], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
-            s.addText("Status = yang terburuk antara Laptop & Aksesoris (bukan rata-rata) \u2014 audit sebelum periode split ditandai \"Data lama (gabungan)\".", { x: 0.35, y: 6.9, w: 12.2, h: 0.3, fontSize: 8.5, italic: true, color: "999999", margin: 0 });
-          });
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("SERVICE RATIO CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([svcTh].concat(svcTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 4.0, 2.6, 2.6, 2.8], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addText("Status = yang terburuk antara Laptop & Aksesoris (bukan rata-rata) \u2014 audit sebelum periode split ditandai \"Data lama (gabungan)\".", { x: 0.35, y: 6.9, w: 12.6, h: 0.3, fontSize: 8.5, italic: true, color: "999999", margin: 0 });
         }
         svcTableSlide("BULAN LALU", periodeLabel(prevPeriod), "svcPrevDetail");
         svcTableSlide("BULAN INI", periodeLabel(period), "svcCurDetail");
@@ -1642,14 +1521,7 @@ export default function LaporanBulanan({ profile }) {
         function keuTableRows(detailKey) {
           const body = keuRowsAll.map((r, i) => {
             const d = r[detailKey];
-            if (!d || !d.hasData) {
-              return [
-                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
-                { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
-                { text: "Belum ada data", options: { colspan: 5, fontSize: 10, italic: true, align: "center", fill: { color: "F4F3F8" }, color: "888888" } },
-              ];
-            }
-            if (d.tidakVisit) {
+            if (!d || !d.hasData || d.tidakVisit) {
               return [
                 { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
                 { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
@@ -1670,29 +1542,26 @@ export default function LaporanBulanan({ profile }) {
               { text: `${textBar(barFilled)}  ${(d.posisi * 100).toFixed(1)}%`, options: { fontSize: 9, align: "center", bold: true, color: d.tone === "bad" ? RED : "1a9e6e" } },
             ];
           });
-          const valid = keuRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.cabangBaru);
+          const valid = keuRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit);
           const avgPosisi = valid.length ? valid.reduce((s2, d) => s2 + d.posisi, 0) / valid.length : 0;
           const totalPengeluaran = valid.reduce((s2, d) => s2 + d.pengeluaran, 0);
-          const footer = [
+          body.push([
             { text: "TOTAL / RATA-RATA", options: { colspan: 3, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: `Rp${totalPengeluaran.toLocaleString("id-ID")}`, options: { fontSize: 10.2, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
             { text: "", options: { fill: { color: PURPLE } } },
             { text: "", options: { fill: { color: PURPLE } } },
             { text: `${(avgPosisi * 100).toFixed(1)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
-          ];
-          return paginateTable(body, footer, 16);
+          ]);
+          return body;
         }
 
         function keuTableSlide(labelBulan, periodLbl, detailKey) {
-          const pages = keuTableRows(detailKey);
-          pages.forEach((pageRows, pgIdx) => {
-            const s = newSlide();
-            addGradientHeader(s, 0.85);
-            s.addText("AUDIT KEUANGAN CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
-            s.addText(`${labelBulan} \u2014 ${periodLbl}${pages.length > 1 ? ` (${pgIdx + 1}/${pages.length})` : ""}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
-            addLogo(s, 11.3, 0.18);
-            s.addTable([keuTh].concat(pageRows), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
-          });
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("AUDIT KEUANGAN CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         keuTableSlide("BULAN LALU", periodeLabel(prevPeriod), "keuPrevDetail");
         keuTableSlide("BULAN INI", periodeLabel(period), "keuCurDetail");
@@ -1793,14 +1662,7 @@ export default function LaporanBulanan({ profile }) {
         function kepTableRows(detailKey) {
           const body = kepRowsAll.map((r, i) => {
             const d = r[detailKey];
-            if (!d || !d.hasData) {
-              return [
-                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
-                { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
-                { text: "Belum ada data", options: { colspan: 6, fontSize: 10, italic: true, align: "center", fill: { color: "F4F3F8" }, color: "888888" } },
-              ];
-            }
-            if (d.tidakVisit) {
+            if (!d || !d.hasData || d.tidakVisit) {
               return [
                 { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
                 { text: r.branch.name, options: { fontSize: 10.5, bold: true } },
@@ -1818,31 +1680,28 @@ export default function LaporanBulanan({ profile }) {
               { text: String(d.asetTemuan), options: { fontSize: 10.5, align: "center" } },
               { text: String(d.totalTemuan), options: { fontSize: 10.5, align: "center", bold: true } },
               isBaru
-                ? { text: "CABANG BARU", options: { fontSize: 9, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
+                ? { text: "BARU", options: { fontSize: 9, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
                 : { text: `${textBar(d.pct)} ${Math.round(d.pct * 100)}%`, options: { fontSize: 8.5, align: "center", bold: true, color: WHITE, fill: { color: info.color } } },
             ];
           });
           const valid = kepRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.cabangBaru);
           const avgPct = valid.length ? valid.reduce((s2, d) => s2 + d.pct, 0) / valid.length : 0;
           const totalTemuanAll = kepRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.cabangBaru).reduce((s2, d) => s2 + d.totalTemuan, 0);
-          const footer = [
+          body.push([
             { text: "TOTAL / RATA-RATA", options: { colspan: 6, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: String(totalTemuanAll), options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
             { text: `${Math.round(avgPct * 100)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
-          ];
-          return paginateTable(body, footer, 16);
+          ]);
+          return body;
         }
 
         function kepTableSlide(labelBulan, periodLbl, detailKey) {
-          const pages = kepTableRows(detailKey);
-          pages.forEach((pageRows, pgIdx) => {
-            const s = newSlide();
-            addGradientHeader(s, 0.85);
-            s.addText("KEPATUHAN SOP CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
-            s.addText(`${labelBulan} \u2014 ${periodLbl}${pages.length > 1 ? ` (${pgIdx + 1}/${pages.length})` : ""}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
-            addLogo(s, 11.3, 0.18);
-            s.addTable([kepTh].concat(pageRows), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 3.4, 1.35, 1.35, 1.35, 1.2, 1.35, 2.05], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
-          });
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("KEPATUHAN SOP CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([kepTh].concat(kepTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 3.4, 1.35, 1.35, 1.35, 1.2, 1.35, 2.05], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         kepTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kepPrevDetail");
         kepTableSlide("BULAN INI", periodeLabel(period), "kepCurDetail");
@@ -1947,8 +1806,9 @@ export default function LaporanBulanan({ profile }) {
             return s;
           }
 
-          // Slide ringkasan semua cabang (otomatis dipecah kalau cabang > 15 biar nggak overflow)
+          // Slide ringkasan semua cabang
           {
+            const s = berulangSlideBase(`${periodeLabel(period)} \u2014 Ringkasan per Cabang`);
             const num = (n, color) => ({ text: String(n), options: { fontSize: 12, align: "center", bold: n > 0, color: n > 0 ? color : GREY } });
             const body = analisis.map((a, i) => [
               { text: String(i + 1), options: { fontSize: 11.5, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
@@ -1960,14 +1820,10 @@ export default function LaporanBulanan({ profile }) {
               a.adaPembanding ? num(a.diperbaiki.length, GREEN) : { text: "\u2014", options: { fontSize: 12, align: "center", color: GREY } },
               { text: a.status.lbl, options: { fontSize: 12, bold: true, color: a.status.color } },
             ]);
-            const pages = paginateTable(body, null, 15);
-            pages.forEach((pageRows, pgIdx) => {
-              const s = berulangSlideBase(`${periodeLabel(period)} \u2014 Ringkasan per Cabang${pages.length > 1 ? ` (${pgIdx + 1}/${pages.length})` : ""}`);
-              s.addTable([[th("No"), th("Cabang", "left"), th("Dibanding Audit"), th("Temuan Lalu"), th("Berulang"), th("Baru"), th("Diperbaiki"), th("Status", "left")]].concat(pageRows),
-                { x: 0.35, y: 1.15, w: 12.6, colW: [0.5, 2.3, 1.9, 1.2, 1.1, 0.9, 1.3, 3.4], border: tblBorder, autoPage: false, margin: [3, 5, 3, 5] });
-              s.addText("Berulang = temuan yang sama muncul lagi dibanding audit sebelumnya (bulan yang tidak diaudit dilewati), artinya belum ada perubahan di cabang. Dibandingkan: temuan SOP dan item Inventaris yang Rusak.",
-                { x: 0.35, y: 6.75, w: 12.2, h: 0.5, fontSize: 10, color: GREY, margin: 0, valign: "top" });
-            });
+            s.addTable([[th("No"), th("Cabang", "left"), th("Dibanding Audit"), th("Temuan Lalu"), th("Berulang"), th("Baru"), th("Diperbaiki"), th("Status", "left")]].concat(body),
+              { x: 0.35, y: 1.15, w: 12.6, colW: [0.5, 2.3, 1.9, 1.2, 1.1, 0.9, 1.3, 3.4], border: tblBorder, autoPage: false, margin: [3, 5, 3, 5] });
+            s.addText("Berulang = temuan yang sama muncul lagi dibanding audit sebelumnya (bulan yang tidak diaudit dilewati), artinya belum ada perubahan di cabang. Dibandingkan: temuan SOP dan item Inventaris yang Rusak.",
+              { x: 0.35, y: 6.75, w: 10.8, h: 0.5, fontSize: 10, color: GREY, margin: 0, valign: "top" });
           }
 
           // Slide detail: cuma cabang yang punya temuan berulang
@@ -2019,101 +1875,7 @@ export default function LaporanBulanan({ profile }) {
       const branchesWithFindings = rows
         .map((r) => ({ ...r, findings: r.findings.filter((f) => f.media && f.media.length > 0) }))
         .filter((r) => r.findings.length > 0);
-
-      // Pre-load semua foto temuan ke base64 data URL sebelum menyusun slide — mencegah gagal
-      // ekspor (CORS / signed URL kadaluwarsa / error XHR internal pptxgenjs saat writeFile).
-      const imageCache = new Map();
-      function normalizeImageSourceToJpeg(imgSrc, preferPng) {
-        return new Promise((resolve, reject) => {
-          const img = new Image();
-          img.crossOrigin = "anonymous";
-          img.onload = () => {
-            try {
-              const maxDim = 1600;
-              let w = img.naturalWidth || img.width || 800;
-              let h = img.naturalHeight || img.height || 600;
-              if (w > maxDim || h > maxDim) {
-                const scale = maxDim / Math.max(w, h);
-                w = Math.round(w * scale);
-                h = Math.round(h * scale);
-              }
-              const canvas = document.createElement("canvas");
-              canvas.width = Math.max(1, w);
-              canvas.height = Math.max(1, h);
-              const ctx = canvas.getContext("2d");
-              if (!preferPng) {
-                ctx.fillStyle = "#FFFFFF";
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
-              }
-              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              const mime = preferPng ? "image/png" : "image/jpeg";
-              resolve(canvas.toDataURL(mime, 0.88));
-            } catch (err) {
-              reject(err);
-            }
-          };
-          img.onerror = () => reject(new Error("Gagal decode gambar"));
-          img.src = imgSrc;
-        });
-      }
-      async function preloadImageDataUrl(url) {
-        if (!url) return null;
-        if (imageCache.has(url)) return imageCache.get(url);
-        try {
-          if (url.startsWith("data:")) {
-            if (/^data:image\/(jpeg|jpg|png);base64,/i.test(url)) {
-              imageCache.set(url, url);
-              return url;
-            }
-            const normalized = await normalizeImageSourceToJpeg(url, url.startsWith("data:image/png"));
-            imageCache.set(url, normalized);
-            return normalized;
-          }
-          const resp = await fetch(url, { mode: "cors" });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const blob = await resp.blob();
-          const objUrl = URL.createObjectURL(blob);
-          try {
-            const preferPng = blob.type === "image/png" || /\.png(\?|$)/i.test(url);
-            const dataUrl = await normalizeImageSourceToJpeg(objUrl, preferPng);
-            imageCache.set(url, dataUrl);
-            return dataUrl;
-          } finally {
-            URL.revokeObjectURL(objUrl);
-          }
-        } catch (e) {
-          imageCache.set(url, null);
-          return null;
-        }
-      }
-      function embedFindingImage(slide, url, opts) {
-        const cached = imageCache.get(url);
-        try {
-          if (cached && /^data:image\/(jpeg|jpg|png);base64,/i.test(cached)) {
-            slide.addImage({ data: cached, ...opts });
-          } else {
-            slide.addText("Foto tidak tersedia", { x: opts.x, y: opts.y, w: opts.w, h: opts.h, align: "center", valign: "middle", fontSize: 9, italic: true, color: "999999", margin: 0 });
-          }
-        } catch (e) { /* skip broken image */ }
-      }
-
-      if (branchesWithFindings.length) {
-        setProgress("Memuat foto temuan\u2026");
-        const uniqueUrls = new Set();
-        branchesWithFindings.forEach((r) => {
-          r.findings.forEach((f) => {
-            const limit = f.media.length >= 3 ? 6 : 4;
-            f.media.slice(0, limit).forEach((m) => {
-              if (m && m.type !== "video" && m.url) uniqueUrls.add(m.url);
-            });
-          });
-        });
-        await Promise.all([...uniqueUrls].map((u) => preloadImageDataUrl(u)));
-        setProgress("Menyusun slide\u2026");
-      }
-
       branchesWithFindings.forEach((r) => {
-        const branchAuditDate = r.sopCur?.data?.audit_date || r.invCur?.data?.audit_date;
         // Temuan dengan foto banyak (>=3) dapet slide sendiri, grid foto lebih gede & jelas
         // dibaca — sisanya (1-2 foto) tetep gabung 3-temuan-per-slide kayak biasa.
         const bigFindings = r.findings.filter((f) => f.media.length >= 3);
@@ -2128,7 +1890,7 @@ export default function LaporanBulanan({ profile }) {
           addGradientHeader(s, 1.15);
           s.addText(`${r.branch.name.toUpperCase()} \u2014 TEMUAN AUDIT`, { x: 0.4, y: 0.15, w: 8.5, h: 0.45, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText([
-            { text: `\u{1F4C5}  Audit Date: ${shortDate2(branchAuditDate)}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
+            { text: `\u{1F4C5}  Audit Date: ${shortDate2(r.sopCur?.data?.audit_date)}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
             { text: "     |     ", options: { fontSize: 11.5, color: "8A7BC2" } },
             { text: `\u{1F4CD}  Lokasi: Toko ${r.branch.name}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
           ], { x: 0.4, y: 0.72, w: 8.5, h: 0.35, margin: 0 });
@@ -2165,7 +1927,7 @@ export default function LaporanBulanan({ profile }) {
               s.addText("\u25B6 Klik buat nonton", { x: cx, y: cy, w: cellW, h: cellH, align: "center", valign: "middle", fontSize: 12, color: PURPLE, hyperlink: { url: media.url } });
             } else {
               // "contain" — foto ditampilin utuh (nggak dipotong), sisa ruang kosong di kotak dibiarin aja.
-              embedFindingImage(s, media.url, { x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } });
+              try { s.addImage({ path: media.url, x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } }); } catch (e) { /* skip broken image */ }
             }
             if (mi === shown.length - 1 && extra > 0) {
               s.addShape(pptx.ShapeType.rect, { x: cx, y: cy, w: cellW, h: cellH, fill: { color: "000000", transparency: 45 } });
@@ -2180,7 +1942,7 @@ export default function LaporanBulanan({ profile }) {
           addGradientHeader(s, 1.15);
           s.addText(`${r.branch.name.toUpperCase()} \u2014 TEMUAN AUDIT`, { x: 0.4, y: 0.15, w: 8.5, h: 0.45, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText([
-            { text: `\u{1F4C5}  Audit Date: ${shortDate2(branchAuditDate)}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
+            { text: `\u{1F4C5}  Audit Date: ${shortDate2(r.sopCur?.data?.audit_date)}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
             { text: "     |     ", options: { fontSize: 11.5, color: "8A7BC2" } },
             { text: `\u{1F4CD}  Lokasi: Toko ${r.branch.name}`, options: { fontSize: 11.5, color: "E4DCFF", bold: true } },
           ], { x: 0.4, y: 0.72, w: 8.5, h: 0.35, margin: 0 });
@@ -2221,7 +1983,7 @@ export default function LaporanBulanan({ profile }) {
                   if (media.type === "video") {
                     s.addText("\u25B6 Klik buat nonton", { x, y: mediaY, w: colW, h: mediaH, align: "center", valign: "middle", fontSize: 14, color: PURPLE, hyperlink: { url: media.url } });
                   } else {
-                    embedFindingImage(s, media.url, { x, y: mediaY, w: colW, h: mediaH, sizing: { type: "contain", w: colW, h: mediaH } });
+                    try { s.addImage({ path: media.url, x, y: mediaY, w: colW, h: mediaH, sizing: { type: "contain", w: colW, h: mediaH } }); } catch (e) { /* skip broken image */ }
                   }
                 } else {
                   // Grid: 2 foto = 2 kolom x 1 baris; 3-4 foto = 2 kolom x 2 baris.
@@ -2238,7 +2000,7 @@ export default function LaporanBulanan({ profile }) {
                       s.addShape(pptx.ShapeType.rect, { x: cx, y: cy, w: cellW, h: cellH, fill: { color: "EDE9F5" } });
                       s.addText("\u25B6", { x: cx, y: cy, w: cellW, h: cellH, align: "center", valign: "middle", fontSize: 16, color: PURPLE, margin: 0, hyperlink: { url: media.url } });
                     } else {
-                      embedFindingImage(s, media.url, { x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } });
+                      try { s.addImage({ path: media.url, x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } }); } catch (e) { /* skip broken image */ }
                     }
                     // Badge "+N lainnya" di foto terakhir kalau masih ada sisa yang nggak muat.
                     if (mi === mediaList.length - 1 && extraCount > 0) {
@@ -2316,7 +2078,7 @@ export default function LaporanBulanan({ profile }) {
 
         // ── Bar bawah ──
         const barBotY = 6.55;
-        s.addShape(pptx.ShapeType.roundRect, { x: 0.5, y: barBotY, w: 12.15, h: 0.72, rectRadius: 0.08, fill: { color: PURPLE_DARK } });
+        s.addShape(pptx.ShapeType.roundRect, { x: 0.5, y: barBotY, w: 12.33, h: 0.72, rectRadius: 0.08, fill: { color: PURPLE_DARK } });
         s.addText("\u{1F4C8}", { x: 0.7, y: barBotY, w: 0.5, h: 0.72, fontSize: 18, align: "center", valign: "middle", margin: 0 });
         s.addText([
           { text: "Kepatuhan SOP adalah kunci operasional yang unggul. ", options: { color: WHITE } },
@@ -2415,168 +2177,6 @@ export default function LaporanBulanan({ profile }) {
             });
           });
         }
-      }
-
-      // ── Analisis Toko (khusus cabang yang sudah dikonfirmasi) ──
-      {
-        const analisisByBranch = {};
-        (analisisCurRes.data || [])
-          .filter((r) => selectedBranchIdSet.has(r.branch_id) && r.data?.dikonfirmasi === true)
-          .forEach((r) => {
-            if (isNewerAudit(r, analisisByBranch[r.branch_id], (x) => x.data?.tanggal || x.data?.audit_date || "")) {
-              analisisByBranch[r.branch_id] = r;
-            }
-          });
-
-        const analisisList = branches
-          .map((b) => ({ branch: b, rec: analisisByBranch[b.id] }))
-          .filter((x) => !!x.rec);
-
-        const JENIS_MAP = {
-          bulanan: "Analisis Rutin",
-          pendalaman: "Pendalaman Masalah",
-          tiru_acuan: "Tiru Cabang Acuan",
-        };
-        const STATUS_HIP_MAP = {
-          didukung: { lbl: "DIDUKUNG", color: GREEN },
-          gugur: { lbl: "GUGUR", color: RED },
-          belum: { lbl: "BELUM DIUJI", color: AMBER },
-        };
-
-        analisisList.forEach(({ branch, rec }) => {
-          const d = rec.data || {};
-          const ctx = d.konteks && typeof d.konteks === "object" ? d.konteks : d;
-          const ru = d.rencana && typeof d.rencana === "object"
-            ? d.rencana
-            : (d.rencana_uji && typeof d.rencana_uji === "object" ? d.rencana_uji : d);
-
-          const jenisKey = String(d.jenis || "bulanan");
-          const jenisLbl = JENIS_MAP[jenisKey] || (jenisKey.toLowerCase().includes("khusus") ? "Analisis Khusus" : "Analisis Rutin");
-          const sejakVal = ctx.leaderSejak || ctx.menjabat_sejak || ctx.sejak || "";
-          const leaderLbl = ctx.leader
-            ? `${ctx.leader}${sejakVal ? ` (sejak ${sejakVal})` : ""}`
-            : "\u2014";
-          const usiaVal = ctx.usiaToko || ctx.usia_toko || "";
-          const stafVal = ctx.jumlahStaf || ctx.jumlah_staf || ctx.staf || "";
-          const ubahVal = ctx.perubahan || ctx.perubahan_terakhir || "";
-          const metaParts = [
-            usiaVal ? `Usia/ukuran: ${usiaVal}${ctx.ukuran ? ` (${ctx.ukuran})` : ""}` : (ctx.ukuran ? `Ukuran: ${ctx.ukuran}` : ""),
-            stafVal ? `${stafVal} staf` : "",
-            ubahVal ? `Perubahan: ${ubahVal}` : "",
-          ].filter(Boolean);
-
-          const s = newSlide();
-          addGradientHeader(s, 1.15);
-          s.addText(`ANALISIS TOKO \u2014 ${branch.name.toUpperCase()}`, { x: 0.4, y: 0.14, w: 8.5, h: 0.44, fontSize: 20, bold: true, color: WHITE, margin: 0 });
-          s.addText([
-            { text: jenisLbl, options: { fontSize: 10.5, bold: true, color: GOLD } },
-            { text: `   |   Leader: ${leaderLbl}`, options: { fontSize: 10.5, color: "E4DCFF" } },
-            ...(metaParts.length ? [{ text: `   |   ${metaParts.join(" \u00b7 ")}`, options: { fontSize: 9.8, color: "CFC7E6" } }] : []),
-          ], { x: 0.4, y: 0.68, w: 8.5, h: 0.36, margin: 0 });
-          s.addText(periodeLabel(period), { x: 8.6, y: 0.3, w: 2.35, h: 0.4, fontSize: 13, color: GOLD, align: "right", margin: 0 });
-          s.addShape(pptx.ShapeType.rect, { x: 11.05, y: 0.28, w: 0.014, h: 0.44, fill: { color: "6b5f96" } });
-          addLogo(s, 11.3, 0.18);
-
-          // ── Kiri Atas: Kesimpulan ──
-          const lx = 0.4, lw = 6.15;
-          const keyakinanLbl = d.keyakinan === "fakta" ? "FAKTA TERVERIFIKASI" : "DUGAAN TERUJI";
-          s.addShape(pptx.ShapeType.roundRect, { x: lx, y: 1.32, w: lw, h: 2.25, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "E4DFF2", width: 1 } });
-          s.addShape(pptx.ShapeType.rect, { x: lx, y: 1.32, w: 0.06, h: 2.25, fill: { color: PURPLE } });
-          s.addText(`\u{1F4CB}  KESIMPULAN (${keyakinanLbl})`, { x: lx + 0.2, y: 1.44, w: lw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
-          s.addText((d.kesimpulan || d.pola || "").trim() || "Belum ada ringkasan kesimpulan.", {
-            x: lx + 0.2, y: 1.82, w: lw - 0.35, h: 1.62, fontSize: 10.5, color: "222222", valign: "top", margin: 0,
-          });
-
-          // ── Kiri Bawah: Hipotesis & Hasil Uji ──
-          s.addShape(pptx.ShapeType.roundRect, { x: lx, y: 3.72, w: lw, h: 3.1, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "E4DFF2", width: 1 } });
-          s.addShape(pptx.ShapeType.rect, { x: lx, y: 3.72, w: 0.06, h: 3.1, fill: { color: GOLD } });
-          s.addText("\u{1F50D}  HIPOTESIS & HASIL UJI", { x: lx + 0.2, y: 3.84, w: lw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
-
-          const hipotesisList = (Array.isArray(d.hipotesis) ? d.hipotesis : [])
-            .filter((h) => (h.teks || h.pernyataan || h.hipotesis || "").trim())
-            .slice(0, 3);
-          if (hipotesisList.length) {
-            hipotesisList.forEach((h, idx) => {
-              const hy = 4.22 + idx * 0.84;
-              const stmt = (h.teks || h.pernyataan || h.hipotesis || "\u2014").trim();
-              const stKey = String(h.status || "belum").toLowerCase();
-              const stInfo = STATUS_HIP_MAP[stKey] || (stKey.includes("dukung")
-                ? { lbl: "DIDUKUNG", color: GREEN }
-                : stKey.includes("gugur") || stKey.includes("tolak")
-                  ? { lbl: "GUGUR", color: RED }
-                  : { lbl: "BELUM DIUJI", color: AMBER });
-              s.addShape(pptx.ShapeType.roundRect, { x: lx + 0.2, y: hy, w: 1.25, h: 0.26, rectRadius: 0.05, fill: { color: stInfo.color } });
-              s.addText(stInfo.lbl, { x: lx + 0.2, y: hy, w: 1.25, h: 0.26, fontSize: 8, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
-              s.addText(stmt, { x: lx + 1.55, y: hy - 0.02, w: lw - 1.75, h: 0.34, fontSize: 9.8, bold: true, color: "222222", valign: "top", margin: 0 });
-              if (h.bukti && String(h.bukti).trim()) {
-                s.addText(`Bukti: ${String(h.bukti).trim()}`, { x: lx + 0.2, y: hy + 0.34, w: lw - 0.38, h: 0.4, fontSize: 9, color: "555555", valign: "top", margin: 0 });
-              }
-            });
-          } else {
-            s.addText("Tidak ada hipotesis yang diuji pada kunjungan ini.", { x: lx + 0.2, y: 4.25, w: lw - 0.35, h: 0.4, fontSize: 10, italic: true, color: GREY, margin: 0 });
-          }
-
-          // ── Kanan Atas: Rencana Uji ──
-          const rx = 6.78, rw = 6.15;
-          s.addShape(pptx.ShapeType.roundRect, { x: rx, y: 1.32, w: rw, h: 3.35, rectRadius: 0.08, fill: { color: "F4F1FC" }, line: { color: "DCD4F2", width: 1 } });
-          s.addShape(pptx.ShapeType.rect, { x: rx, y: 1.32, w: 0.06, h: 3.35, fill: { color: GREEN } });
-          s.addText("\u{1F3AF}  RENCANA UJI KEBIASAAN BARU", { x: rx + 0.2, y: 1.44, w: rw - 0.35, h: 0.3, fontSize: 11, bold: true, color: PURPLE, margin: 0 });
-
-          const durasiRaw = String(ru.durasi || "").trim();
-          const durasiFmt = durasiRaw ? (/^\d+$/.test(durasiRaw) ? `${durasiRaw} minggu` : durasiRaw) : "\u2014";
-          const rencanaRows = [
-            { lbl: "Kebiasaan yang dicoba", val: (ru.dipilih || ru.kebiasaan || "").trim() || "\u2014" },
-            { lbl: "Pendamping", val: (ru.pendamping || "").trim() || "\u2014" },
-            { lbl: "Durasi uji", val: durasiFmt },
-            { lbl: "Ukuran berhasil", val: (ru.ukuran || ru.ukuran_berhasil || "").trim() || "\u2014" },
-          ];
-          rencanaRows.forEach((item, idx) => {
-            const ry = 1.84 + idx * 0.68;
-            s.addText(item.lbl.toUpperCase(), { x: rx + 0.2, y: ry, w: rw - 0.35, h: 0.2, fontSize: 8, bold: true, color: "7A6FA3", margin: 0 });
-            s.addText(item.val, { x: rx + 0.2, y: ry + 0.2, w: rw - 0.35, h: 0.42, fontSize: 9.8, bold: idx === 0, color: "222222", valign: "top", margin: 0 });
-          });
-
-          // ── Kanan Bawah: Permintaan ke Bos ──
-          s.addShape(pptx.ShapeType.roundRect, { x: rx, y: 4.82, w: rw, h: 2.0, rectRadius: 0.08, fill: { color: "FDF8EC" }, line: { color: "F2E2BC", width: 1 } });
-          s.addShape(pptx.ShapeType.rect, { x: rx, y: 4.82, w: 0.06, h: 2.0, fill: { color: AMBER } });
-          s.addText("\u{1F4E2}  YANG DIMINTA DARI BOS / PUSAT", { x: rx + 0.2, y: 4.94, w: rw - 0.35, h: 0.3, fontSize: 11, bold: true, color: AMBER, margin: 0 });
-          const mintaBos = (d.diminta || d.permintaan_bos || d.minta_bos || d.dukungan_pusat || "").trim();
-          s.addText(mintaBos || "Tidak ada permintaan eskalasi ke pusat \u2014 ditangani di tingkat cabang.", {
-            x: rx + 0.2, y: 5.32, w: rw - 0.35, h: 1.38, fontSize: 10.5, color: mintaBos ? "222222" : "666666", italic: !mintaBos, valign: "top", margin: 0,
-          });
-
-          // ── Footer: Batas Bukti (identitas sales tetap tersamar) ──
-          const wawancaraArr = Array.isArray(d.wawancara) ? d.wawancara : [];
-          const orangAktif = wawancaraArr.filter((w) =>
-            Object.values(w.jawaban || {}).some((j) => j?.teks && String(j.teks).trim()) || (w.tambahan && String(w.tambahan).trim())
-          );
-          const leaderCount = orangAktif.filter((w) => String(w.peran || "").toLowerCase() === "leader").length;
-          const salesCount = orangAktif.filter((w) => String(w.peran || "").toLowerCase() !== "leader").length;
-
-          const setSumber = new Set();
-          (Array.isArray(d.fakta) ? d.fakta : []).forEach((f) => {
-            if (f?.isi && String(f.isi).trim() && f?.sumber) setSumber.add(f.sumber);
-          });
-          if (orangAktif.length) setSumber.add("Wawancara");
-          const sumberList = [...setSumber];
-
-          const tglKunjungan = d.tanggal || d.audit_date || "";
-          const narasumberParts = [];
-          if (leaderCount) narasumberParts.push(`${leaderCount} leader`);
-          if (salesCount) narasumberParts.push(`${salesCount} sales`);
-
-          const batasBukti = d.batas_bukti || [
-            tglKunjungan ? `Kunjungan ${shortDate2(tglKunjungan)}` : "1 kunjungan",
-            `${sumberList.length} jenis sumber (${sumberList.join(", ") || "belum tercatat"})`,
-            narasumberParts.length ? `Diwawancarai: ${narasumberParts.join(" & ")}` : "Tanpa wawancara staf",
-          ].join("   \u00b7   ");
-
-          s.addShape(pptx.ShapeType.roundRect, { x: 0.4, y: 6.96, w: 12.15, h: 0.38, rectRadius: 0.06, fill: { color: "EEEAFB" } });
-          s.addText([
-            { text: "BATAS BUKTI:  ", options: { bold: true, color: PURPLE } },
-            { text: batasBukti, options: { color: "444444" } },
-          ], { x: 0.55, y: 6.96, w: 11.85, h: 0.38, fontSize: 9.2, valign: "middle", margin: 0 });
-        });
       }
 
       // ── Kesimpulan & Rekomendasi Audit (digabung jadi 1 slide) ──
@@ -2687,7 +2287,7 @@ export default function LaporanBulanan({ profile }) {
         });
 
         // ── Ringkasan Eksekutif (bar bawah) ──
-        s.addShape(pptx.ShapeType.rect, { x: 0, y: 7.0, w: 13.33, h: 0.5, fill: { color: PURPLE } });
+        s.addShape(pptx.ShapeType.rect, { x: 0, y: 7.0, w: 12.6, h: 0.5, fill: { color: PURPLE } });
         s.addText("\u{1F4A1} RINGKASAN EKSEKUTIF:", { x: 0.3, y: 7.0, w: 2.3, h: 0.5, fontSize: 9.5, bold: true, color: GOLD, valign: "middle", margin: 0 });
         const kesInfo = kesNow !== null ? kesehatanStatusInfo(kesNow) : null;
         const kepInfo = kepatuhanAvg !== null ? kategoriInfo(kepatuhanAvg) : null;
