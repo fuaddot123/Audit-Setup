@@ -148,6 +148,22 @@ function computeKeuStatus(entry, settings) {
   return { sisa, posisi, indikator, tone };
 }
 
+// Hapus karakter kontrol XML 1.0 yang ilegal (\x00-\x08, \x0B, \x0C, \x0E-\x1F) & lone surrogates
+// supaya file .pptx tidak pernah dianggap corrupt ("[Repaired]") oleh PowerPoint.
+function cleanXmlText(val) {
+  if (typeof val !== "string") return val;
+  return val
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g, "");
+}
+function sanitizeTextArg(arg) {
+  if (typeof arg === "string") return cleanXmlText(arg);
+  if (Array.isArray(arg)) {
+    return arg.map((item) => (item && typeof item === "object" ? { ...item, text: cleanXmlText(item.text) } : cleanXmlText(item)));
+  }
+  return arg;
+}
+
 // Load pptxgenjs langsung dari CDN (bukan lewat npm/webpack) — biar nggak
 // kesandung masalah bundling "node:fs" yang sering muncul di Next.js.
 function loadPptxGenJS() {
@@ -773,11 +789,33 @@ export default function LaporanBulanan({ profile }) {
       const pptx = new PptxGenJS();
       pptx.layout = "LAYOUT_WIDE";
       pptx.author = "KLA Radar";
-      pptx.title = `Laporan Audit Internal ${periodeLabel(period)}`;
+      pptx.title = cleanXmlText(`Laporan Audit Internal ${periodeLabel(period)}`);
 
       const allSlideRefs = [];
       function newSlide() {
         const s = pptx.addSlide();
+        const origAddText = s.addText.bind(s);
+        s.addText = (txt, opts) => origAddText(sanitizeTextArg(txt), opts);
+        const origAddTable = s.addTable.bind(s);
+        s.addTable = (tblRows, opts) => origAddTable(
+          (tblRows || []).map((row) => (row || []).map((cell) => (cell && typeof cell === "object" ? { ...cell, text: sanitizeTextArg(cell.text) } : sanitizeTextArg(cell)))),
+          opts
+        );
+        const origAddShape = s.addShape.bind(s);
+        s.addShape = (shapeType, opts) => {
+          if (opts && ((typeof opts.w === "number" && opts.w <= 0) || (typeof opts.h === "number" && opts.h <= 0))) return s;
+          return origAddShape(shapeType, opts);
+        };
+        const origAddChart = s.addChart.bind(s);
+        s.addChart = (chartType, data, opts) => {
+          const safeData = (data || []).map((ser) => ({
+            ...ser,
+            name: cleanXmlText(ser.name || ""),
+            labels: (ser.labels || []).map((l) => cleanXmlText(String(l ?? ""))),
+            values: (ser.values || []).map((v) => (typeof v === "number" && Number.isFinite(v) ? v : 0)),
+          }));
+          return origAddChart(chartType, safeData, opts);
+        };
         allSlideRefs.push(s);
         return s;
       }
@@ -852,7 +890,7 @@ export default function LaporanBulanan({ profile }) {
       // Chart tren garis 6 bulan terakhir — dipakai bareng di slide Kesehatan Stok, Service Ratio, Audit Keuangan.
       // trendArr: array 6 nilai (fraksi 0-1) sejajar sama trendPeriods, null kalau bulan itu nggak ada data.
       function addTrendChart(s, x, y, w, h, trendArr, decimals) {
-        const points = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr[i] })).filter((pt) => pt.value !== null);
+        const points = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr[i] })).filter((pt) => pt.value !== null && Number.isFinite(pt.value));
         if (points.length < 2) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
@@ -902,10 +940,12 @@ export default function LaporanBulanan({ profile }) {
       // addTrendChart di atas (yang dipake banyak slide lain: Kesehatan/Keuangan/SOP), biar
       // nggak ada resiko ganggu slide lain kalau ada yang salah di sini.
       function addTrendChartDual(s, x, y, w, h, trendArr1, trendArr2, label1, label2, decimals, fallbackArr) {
-        const pts1 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr1[i] }));
-        const pts2 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr2[i] }));
-        const bothValid = pts1.filter((pt, i) => pt.value !== null && pts2[i].value !== null);
-        if (bothValid.length < 2) {
+        // Saring hanya bulan yang punya kedua data valid & finite agar chart XML tidak pernah
+        // berisi <c:v>null</c:v> yang membuat PowerPoint menandai file rusak ("[Repaired]").
+        const activeIdx = trendPeriods
+          .map((_, i) => i)
+          .filter((i) => trendArr1[i] !== null && Number.isFinite(trendArr1[i]) && trendArr2[i] !== null && Number.isFinite(trendArr2[i]));
+        if (activeIdx.length < 2) {
           // Belum ada 2 bulan data format baru (Laptop/Aksesoris terpisah) — daripada kotak
           // kosong pas presentasi transisi, tampilin garis TUNGGAL dari data gabungan lama
           // (kalau ada cukup), dikasih catatan biar jelas ini masih data lama. Otomatis ganti
@@ -918,15 +958,10 @@ export default function LaporanBulanan({ profile }) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
         }
-        // Saring hanya bulan yang punya data split (hapus bulan kosong biar garis grafik
-        // tidak terputus atau tertarik ke angka 0).
-        const activeIdx = trendPeriods
-          .map((_, i) => i)
-          .filter((i) => trendArr1[i] !== null || trendArr2[i] !== null);
         const labels = activeIdx.map((i) => shortMonth(trendPeriods[i]));
-        const vals1 = activeIdx.map((i) => trendArr1[i] === null ? null : Number((trendArr1[i] * 100).toFixed(decimals)));
-        const vals2 = activeIdx.map((i) => trendArr2[i] === null ? null : Number((trendArr2[i] * 100).toFixed(decimals)));
-        const allVals = [...vals1, ...vals2].filter((v) => v !== null);
+        const vals1 = activeIdx.map((i) => Number((trendArr1[i] * 100).toFixed(decimals)));
+        const vals2 = activeIdx.map((i) => Number((trendArr2[i] * 100).toFixed(decimals)));
+        const allVals = [...vals1, ...vals2];
         const vMin = Math.min(...allVals), vMax = Math.max(...allVals);
         const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.05 : 3);
         const axisMin = Math.max(0, Math.floor((vMin - pad) * 100) / 100);
@@ -1988,22 +2023,64 @@ export default function LaporanBulanan({ profile }) {
       // Pre-load semua foto temuan ke base64 data URL sebelum menyusun slide — mencegah gagal
       // ekspor (CORS / signed URL kadaluwarsa / error XHR internal pptxgenjs saat writeFile).
       const imageCache = new Map();
+      function normalizeImageSourceToJpeg(imgSrc, preferPng) {
+        return new Promise((resolve, reject) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => {
+            try {
+              const maxDim = 1600;
+              let w = img.naturalWidth || img.width || 800;
+              let h = img.naturalHeight || img.height || 600;
+              if (w > maxDim || h > maxDim) {
+                const scale = maxDim / Math.max(w, h);
+                w = Math.round(w * scale);
+                h = Math.round(h * scale);
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.max(1, w);
+              canvas.height = Math.max(1, h);
+              const ctx = canvas.getContext("2d");
+              if (!preferPng) {
+                ctx.fillStyle = "#FFFFFF";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+              }
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              const mime = preferPng ? "image/png" : "image/jpeg";
+              resolve(canvas.toDataURL(mime, 0.88));
+            } catch (err) {
+              reject(err);
+            }
+          };
+          img.onerror = () => reject(new Error("Gagal decode gambar"));
+          img.src = imgSrc;
+        });
+      }
       async function preloadImageDataUrl(url) {
         if (!url) return null;
         if (imageCache.has(url)) return imageCache.get(url);
-        if (url.startsWith("data:")) { imageCache.set(url, url); return url; }
         try {
+          if (url.startsWith("data:")) {
+            if (/^data:image\/(jpeg|jpg|png);base64,/i.test(url)) {
+              imageCache.set(url, url);
+              return url;
+            }
+            const normalized = await normalizeImageSourceToJpeg(url, url.startsWith("data:image/png"));
+            imageCache.set(url, normalized);
+            return normalized;
+          }
           const resp = await fetch(url, { mode: "cors" });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
-          const dataUrl = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          imageCache.set(url, dataUrl);
-          return dataUrl;
+          const objUrl = URL.createObjectURL(blob);
+          try {
+            const preferPng = blob.type === "image/png" || /\.png(\?|$)/i.test(url);
+            const dataUrl = await normalizeImageSourceToJpeg(objUrl, preferPng);
+            imageCache.set(url, dataUrl);
+            return dataUrl;
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
         } catch (e) {
           imageCache.set(url, null);
           return null;
@@ -2012,10 +2089,8 @@ export default function LaporanBulanan({ profile }) {
       function embedFindingImage(slide, url, opts) {
         const cached = imageCache.get(url);
         try {
-          if (cached) {
+          if (cached && /^data:image\/(jpeg|jpg|png);base64,/i.test(cached)) {
             slide.addImage({ data: cached, ...opts });
-          } else if (cached === undefined && url) {
-            slide.addImage({ path: url, ...opts });
           } else {
             slide.addText("Foto tidak tersedia", { x: opts.x, y: opts.y, w: opts.w, h: opts.h, align: "center", valign: "middle", fontSize: 9, italic: true, color: "999999", margin: 0 });
           }
