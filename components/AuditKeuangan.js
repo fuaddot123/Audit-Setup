@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { sortBranches } from "../lib/branchOrder";
 import { buildSummaryReportHtml, openPrintWindow } from "../lib/pdfReportTemplate";
@@ -12,11 +12,6 @@ function monthLabel(period) {
   return INDO_MONTHS[parseInt(m, 10) - 1] + " " + y;
 }
 function todayMonth() { return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit" }).format(new Date()); }
-function getPrevPeriod(period) {
-  const [y, m] = period.split("-").map(Number);
-  const d = new Date(y, m - 2, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
 function addMonthsToPeriod(period, delta) {
   const [y, m] = period.split("-").map(Number);
   const d = new Date(y, m - 1 + delta, 1);
@@ -92,6 +87,34 @@ function latestOf(entries) {
   return [...entries].sort((a, b) => (b.audit_date || "").localeCompare(a.audit_date || ""))[0];
 }
 
+function getEntrySisa(entry) {
+  if (!entry) return 0;
+  if (entry.sisa_saldo !== undefined && entry.sisa_saldo !== null && entry.sisa_saldo !== "") {
+    return parseFloat(entry.sisa_saldo) || 0;
+  }
+  return (parseFloat(entry.saldo_sebelumnya) || 0) + (parseFloat(entry.saldo_masuk) || 0) - (parseFloat(entry.pengeluaran) || 0);
+}
+
+// Cari audit terakhir yang BENAR-BENAR DIKUNJUNGI (!tidak_visit) sebelum `period`
+// sehingga bulan yang kosong maupun bulan berstatus `tidak_visit` otomatis dilewati.
+function getLastVisitedBefore(entriesByBranch, branchId, period) {
+  const byPeriod = entriesByBranch[branchId] || {};
+  const prevPeriods = Object.keys(byPeriod)
+    .filter((p) => p < period)
+    .sort((a, b) => b.localeCompare(a));
+
+  for (const p of prevPeriods) {
+    const visitedEntries = (byPeriod[p] || []).filter((e) => !e.tidak_visit);
+    if (visitedEntries.length > 0) {
+      return {
+        period: p,
+        entry: latestOf(visitedEntries),
+      };
+    }
+  }
+  return null;
+}
+
 async function requestSheetBalances(fresh = false) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error("Sesi login tidak tersedia.");
@@ -125,7 +148,7 @@ function Icon({ name, size = 14 }) {
 
 const FILTERS = [
   { key: "all", label: "Semua cabang" },
-  { key: "none", label: "Belum diisi" },
+  { key: "none", label: "Belum diisi / Tidak Visit" },
   { key: "good", label: "Efisien / Terkendali" },
   { key: "warn", label: "Monitoring" },
   { key: "bad", label: "Pengecekan / Tindak Lanjut" },
@@ -143,6 +166,7 @@ export default function AuditKeuangan({ profile }) {
   const [sheetLoading, setSheetLoading] = useState(true);
   const [sheetError, setSheetError] = useState("");
   const [editingLimit, setEditingLimit] = useState(false);
+  const [editingSb, setEditingSb] = useState(false);
   const [limitDraft, setLimitDraft] = useState("");
   const [savingLimit, setSavingLimit] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -214,14 +238,10 @@ export default function AuditKeuangan({ profile }) {
     }
   }
 
-  function latestPeriod(branchId) {
-    const periods = Object.keys(entriesByBranch[branchId] || {}).sort().reverse();
-    return periods[0] || null;
-  }
-
   function openBranch(branch) {
     setSelectedBranch(branch);
     setEditingLimit(false);
+    setEditingSb(false);
     selectPeriod(branch.id, viewPeriod);
   }
 
@@ -230,49 +250,85 @@ export default function AuditKeuangan({ profile }) {
     setSelectedPeriod(null);
     setSelectedEntryId(null);
     setEditingLimit(false);
+    setEditingSb(false);
   }
 
   function applyEntryToFormK(e) {
-    setForm({ saldo_sebelumnya: e.saldo_sebelumnya, saldo_masuk: e.saldo_masuk, limit_kas: e.limit_kas, pengeluaran: e.pengeluaran, sisa_saldo: e.sisa_saldo ?? "", cabang_baru: !!e.cabang_baru, tidak_visit: !!e.tidak_visit });
+    setForm({
+      saldo_sebelumnya: e.saldo_sebelumnya,
+      saldo_masuk: e.saldo_masuk,
+      limit_kas: e.limit_kas,
+      pengeluaran: e.pengeluaran,
+      sisa_saldo: e.sisa_saldo ?? "",
+      cabang_baru: !!e.cabang_baru,
+      tidak_visit: !!e.tidak_visit,
+    });
     setSelectedEntryId(e.id);
+    setEditingSb(false);
   }
 
   function selectPeriod(branchId, period) {
     setSelectedPeriod(period);
+    setEditingSb(false);
     const entriesHere = (entriesByBranch[branchId] || {})[period] || [];
     const branch = branches.find((b) => b.id === branchId);
     if (entriesHere.length) {
       applyEntryToFormK(latestOf(entriesHere));
       return;
     }
-    const prevEntries = (entriesByBranch[branchId] || {})[getPrevPeriod(period)] || [];
-    const prevEntry = latestOf(prevEntries);
-    const carryForward = prevEntry
-      ? (prevEntry.sisa_saldo !== undefined && prevEntry.sisa_saldo !== null
-          ? parseFloat(prevEntry.sisa_saldo) || 0
-          : (parseFloat(prevEntry.saldo_sebelumnya) || 0) + (parseFloat(prevEntry.saldo_masuk) || 0) - (parseFloat(prevEntry.pengeluaran) || 0))
-      : "";
-    setForm({ saldo_sebelumnya: carryForward, saldo_masuk: "", limit_kas: branch?.limit_kas || "", pengeluaran: "", sisa_saldo: "", cabang_baru: false, tidak_visit: false });
+    const lastVisited = getLastVisitedBefore(entriesByBranch, branchId, period);
+    const carryForward = lastVisited ? getEntrySisa(lastVisited.entry) : "";
+    setForm({
+      saldo_sebelumnya: carryForward,
+      saldo_masuk: "",
+      limit_kas: branch?.limit_kas || "",
+      pengeluaran: "",
+      sisa_saldo: "",
+      cabang_baru: false,
+      tidak_visit: false,
+    });
     setSelectedEntryId(null);
   }
 
   function startNewEntryK() {
-    const prevEntries = (entriesByBranch[selectedBranch.id] || {})[getPrevPeriod(selectedPeriod)] || [];
-    const prevEntry = latestOf(prevEntries);
-    const carryForward = prevEntry
-      ? (prevEntry.sisa_saldo !== undefined && prevEntry.sisa_saldo !== null
-          ? parseFloat(prevEntry.sisa_saldo) || 0
-          : (parseFloat(prevEntry.saldo_sebelumnya) || 0) + (parseFloat(prevEntry.saldo_masuk) || 0) - (parseFloat(prevEntry.pengeluaran) || 0))
-      : "";
-    setForm({ saldo_sebelumnya: carryForward, saldo_masuk: "", limit_kas: selectedBranch?.limit_kas || "", pengeluaran: "", sisa_saldo: "", cabang_baru: false, tidak_visit: false });
+    setEditingSb(false);
+    const sameMonthVisited = ((entriesByBranch[selectedBranch.id] || {})[selectedPeriod] || []).filter((e) => !e.tidak_visit);
+    const prevVisitedEntry = sameMonthVisited.length
+      ? latestOf(sameMonthVisited)
+      : getLastVisitedBefore(entriesByBranch, selectedBranch.id, selectedPeriod)?.entry;
+    const carryForward = prevVisitedEntry ? getEntrySisa(prevVisitedEntry) : "";
+    setForm({
+      saldo_sebelumnya: carryForward,
+      saldo_masuk: "",
+      limit_kas: selectedBranch?.limit_kas || "",
+      pengeluaran: "",
+      sisa_saldo: "",
+      cabang_baru: false,
+      tidak_visit: false,
+    });
     setSelectedEntryId(null);
     setSavedFlash(false);
   }
 
-  // true kalau ini audit pertama untuk cabang ini (belum ada histori sama sekali untuk narik saldo)
+  // Referensi kunjungan terakhir sebelum periode ini (melewati bulan kosong / tidak_visit)
+  const lastVisitedPrev = selectedBranch && selectedPeriod
+    ? getLastVisitedBefore(entriesByBranch, selectedBranch.id, selectedPeriod)
+    : null;
+
+  // true hanya jika belum pernah ada audit terkunjungi sama sekali sebelum periode ini
   const isFirstEverEntry = selectedBranch && selectedPeriod
-    ? !((entriesByBranch[selectedBranch.id] || {})[selectedPeriod] || []).length && !((entriesByBranch[selectedBranch.id] || {})[getPrevPeriod(selectedPeriod)] || []).length
+    ? !((entriesByBranch[selectedBranch.id] || {})[selectedPeriod] || []).length && !lastVisitedPrev
     : false;
+
+  // Deteksi jika data tersimpan bulan ini memiliki saldo_sebelumnya berbeda dari sisa kunjungan terakhir
+  // (misal: data November lama yang sempat menarik Rp 0 akibat Oktober TIDAK VISIT)
+  const expectedCarry = lastVisitedPrev ? getEntrySisa(lastVisitedPrev.entry) : null;
+  const hasCarryMismatch = Boolean(
+    selectedEntryId &&
+    !form.tidak_visit &&
+    expectedCarry !== null &&
+    Math.round(parseFloat(form.saldo_sebelumnya) || 0) !== Math.round(expectedCarry)
+  );
 
   async function saveLimitOnly() {
     if (!selectedBranch) return;
@@ -297,9 +353,6 @@ export default function AuditKeuangan({ profile }) {
     const entriesHere = (entriesByBranch[selectedBranch.id] || {})[selectedPeriod] || [];
     const existing = entriesHere.find((e) => e.id === selectedEntryId) || latestOf(entriesHere);
     if (!existing) return;
-    // Mode "lihat sebagai" hanya hak baca. Tanpa baris ini, tombol Hapus
-    // muncul untuk catatan orang yang sedang dilihat — perannya memang
-    // "auditor" dan profile.id memang id orang itu.
     if (profile?.liatSebagai) return;
     const isOwner = profile?.role === "auditor" && existing.submitted_by === profile?.id;
     if (profile?.role !== "super_admin" && !isOwner) return;
@@ -340,15 +393,26 @@ export default function AuditKeuangan({ profile }) {
         if (!sheetSaldo) throw new Error(`Saldo spreadsheet untuk ${selectedBranch.name} tidak ditemukan.`);
       }
       const today = new Date().toISOString().slice(0, 10);
+
+      // Jika Tidak Visit, tetap teruskan sisa saldo kunjungan terakhir agar database/export
+      // tidak mencatat Rp 0 palsu yang memutus rantai carry-forward ke bulan berikutnya.
+      const tvCarry = lastVisitedPrev ? getEntrySisa(lastVisitedPrev.entry) : (parseFloat(form.saldo_sebelumnya) || 0);
+      const sbVal = form.tidak_visit ? tvCarry : (parseFloat(form.saldo_sebelumnya) || 0);
+      const smVal = form.tidak_visit ? 0 : (parseFloat(form.saldo_masuk) || 0);
+      const pkVal = form.tidak_visit ? 0 : (parseFloat(form.pengeluaran) || 0);
+      const sisaVal = form.tidak_visit
+        ? tvCarry
+        : (sheetSaldo ? sheetSaldo.balance : (parseFloat(form.sisa_saldo) || 0));
+
       const payload = {
         branch_id: selectedBranch.id,
         period: selectedPeriod,
         audit_date: today,
-        saldo_sebelumnya: parseFloat(form.saldo_sebelumnya) || 0,
-        saldo_masuk: parseFloat(form.saldo_masuk) || 0,
+        saldo_sebelumnya: sbVal,
+        saldo_masuk: smVal,
         limit_kas: parseFloat(form.limit_kas) || 0,
-        pengeluaran: parseFloat(form.pengeluaran) || 0,
-        sisa_saldo: sheetSaldo ? sheetSaldo.balance : (parseFloat(form.sisa_saldo) || 0),
+        pengeluaran: pkVal,
+        sisa_saldo: sisaVal,
         cabang_baru: form.cabang_baru,
         tidak_visit: form.tidak_visit,
         status: "draft",
@@ -356,7 +420,7 @@ export default function AuditKeuangan({ profile }) {
       };
       let res;
       if (selectedEntryId) {
-        const { audit_date, ...updatePayload } = payload; // jangan timpa tanggal audit asli pas cuma edit data
+        const { audit_date, ...updatePayload } = payload;
         res = await supabase.from("audit_keuangan").update(updatePayload).eq("id", selectedEntryId).select().single();
       } else {
         res = await supabase.from("audit_keuangan").insert(payload).select().single();
@@ -369,8 +433,8 @@ export default function AuditKeuangan({ profile }) {
       grouped[selectedBranch.id] = branchEntries;
       setEntriesByBranch(grouped);
       setSelectedEntryId(res.data.id);
+      setEditingSb(false);
 
-      // Kalau cabang ini belum pernah punya limit kas tersimpan, kunci sekarang buat seterusnya
       if (!selectedBranch.limit_kas && payload.limit_kas > 0) {
         await supabase.from("branches").update({ limit_kas: payload.limit_kas }).eq("id", selectedBranch.id);
         setBranches((prev) => prev.map((b) => (b.id === selectedBranch.id ? { ...b, limit_kas: payload.limit_kas } : b)));
@@ -400,7 +464,7 @@ export default function AuditKeuangan({ profile }) {
         <h1>Laporan Audit Kas Kecil</h1>
         <div class="badge">TIDAK VISIT</div>
         <div style="font-size:13px;color:#5B6270;">Cabang: ${esc(selectedBranch.name)} &middot; Bulan: ${esc(monthLabel(selectedPeriod))}</div>
-        <p style="font-size:12.5px;color:#444;margin-top:20px;">Cabang ini tidak dikunjungi/tidak diaudit pada periode tersebut.</p>
+        <p style="font-size:12.5px;color:#444;margin-top:20px;">Cabang ini tidak dikunjungi/tidak diaudit pada periode tersebut. Saldo terakhir diteruskan ke kunjungan berikutnya.</p>
         <script>window.onload=function(){setTimeout(function(){window.print();},350);}<\/script>
       </body></html>`;
       const w = window.open("", "_blank");
@@ -422,7 +486,7 @@ export default function AuditKeuangan({ profile }) {
     ];
     const rowsHtml = rows.map(([k, v]) => `<tr><td style="padding:9px 4px;color:#5B6270;border-bottom:1px solid #E4E5E9">${k}</td><td style="padding:9px 4px;font-weight:600;text-align:right;border-bottom:1px solid #E4E5E9">${v}</td></tr>`).join("");
     const bawaanMinusHtml = c.bawaanMinus < 0
-      ? `<div style="background:#a3202014;border:1px solid #a3202055;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:11.5px;color:#a32020;"><b>\u26a0\ufe0f Bawaan minus dari bulan lalu: ${rupiah(c.bawaanMinus)}</b> \u2014 ikut ngurangin kas tersedia bulan ini, % Posisi Kas di atas lebih tinggi dari performa bulan ini doang.</div>`
+      ? `<div style="background:#a3202014;border:1px solid #a3202055;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:11.5px;color:#a32020;"><b>\u26a0\ufe0f Bawaan minus dari kunjungan sebelumnya: ${rupiah(c.bawaanMinus)}</b> \u2014 ikut ngurangin kas tersedia bulan ini, % Posisi Kas di atas lebih tinggi dari performa bulan ini doang.</div>`
       : "";
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Laporan Audit</title><style>
       body{font-family:Arial,Helvetica,sans-serif;color:#1A1D24;padding:40px;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
@@ -519,7 +583,7 @@ export default function AuditKeuangan({ profile }) {
 
     const total = exportBranches.length;
     const scopeLabel = exportBranches.length === branches.length ? "SEMUA CABANG" : exportBranches.map((b) => b.name).join(", ").toUpperCase();
-    const distDenom = countFilled;
+    const distDenom = countFilled - countTV;
     const donutSegments = [
       { label: "Terkendali / Efisien", count: groupCount.good, pct: distDenom ? Math.round((groupCount.good / distDenom) * 100) : 0, color: colorMap.good },
       { label: "Monitoring", count: groupCount.warn, pct: distDenom ? Math.round((groupCount.warn / distDenom) * 100) : 0, color: colorMap.warn },
@@ -560,7 +624,8 @@ export default function AuditKeuangan({ profile }) {
         `Laporan ini merupakan ringkasan hasil audit kas kecil untuk seluruh cabang pada bulan yang dipilih (${countFilled} dari ${total} cabang terisi).`,
         "Status indikator berdasarkan persentase posisi kas (pengeluaran dibanding total saldo tersedia) terhadap ambang batas yang ditetapkan.",
         `Harap lakukan tindak lanjut untuk cabang dengan indikator "Pengecekan" atau "Tindak Lanjut".`,
-        ...(countMinus > 0 ? [`${countMinus} cabang punya Sisa Saldo minus bulan ini \u2014 nilai minus ini otomatis jadi "Saldo Sebelumnya" bulan berikutnya, ikut ngurangin kas tersedia dan bikin % Posisi Kas bulan depan keliatan lebih tinggi meski pengeluarannya belum tentu naik.`] : []),
+        ...(countMinus > 0 ? [`${countMinus} cabang punya Sisa Saldo minus bulan ini \u2014 nilai minus ini otomatis jadi "Saldo Sebelumnya" pada kunjungan berikutnya, ikut ngurangin kas tersedia dan bikin % Posisi Kas bulan depan keliatan lebih tinggi meski pengeluarannya belum tentu naik.`] : []),
+        ...(countTV > 0 ? [`${countTV} cabang berstatus "TIDAK VISIT" pada periode ini \u2014 sisa saldo dari kunjungan terakhir otomatis diteruskan ke periode audit berikutnya.`] : []),
         ...(countBaru > 0 ? [`${countBaru} cabang ditandai "CABANG BARU" \u2014 datanya masih nol/minim karena baru dibuka, tidak ikut dihitung ke persentase distribusi indikator di atas.`] : []),
       ],
       pageLabel: "Halaman 1 dari 1",
@@ -587,7 +652,7 @@ export default function AuditKeuangan({ profile }) {
 
   if (loading) return <div style={{ padding: 40, color: "var(--text-secondary)" }}>Memuat data\u2026</div>;
 
-  // ── Tampilan: halaman penuh isi audit (bukan modal lagi) ──
+  // ── Tampilan: halaman penuh isi audit ──
   if (selectedBranch) {
     return (
       <div style={{ flex: 1 }}>
@@ -700,22 +765,62 @@ export default function AuditKeuangan({ profile }) {
               <div style={{ fontWeight: 700, fontSize: 14.5, color: "#7c3aed", marginBottom: 2 }}>1. INPUT DATA</div>
               <div style={{ fontSize: 12, color: "var(--text-faint)", marginBottom: 16 }}>Isi data kas kecil pada periode audit ini</div>
 
-              {isFirstEverEntry ? (
+              {isFirstEverEntry || editingSb ? (
                 <div style={{ marginBottom: 16 }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 7 }}>
-                    <Icon name="history" size={13} /> Saldo sebelumnya (audit pertama cabang ini)
-                  </label>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 7 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
+                      <Icon name="history" size={13} /> {isFirstEverEntry ? "Saldo sebelumnya (audit pertama cabang ini)" : "Ubah saldo sebelumnya (manual)"}
+                    </label>
+                    {!isFirstEverEntry && (
+                      <span
+                        onClick={() => {
+                          if (expectedCarry !== null) setForm((f) => ({ ...f, saldo_sebelumnya: String(Math.round(expectedCarry)) }));
+                          setEditingSb(false);
+                        }}
+                        style={{ cursor: "pointer", fontSize: 11.5, color: "#7c3aed", textDecoration: "underline" }}
+                      >
+                        Reset otomatis
+                      </span>
+                    )}
+                  </div>
                   <div style={{ position: "relative" }}>
                     <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", color: "var(--text-faint)", fontSize: 14.5 }}>Rp</span>
                     <input className="input" type="text" inputMode="numeric" placeholder="0" disabled={!canEdit} value={formatThousands(form.saldo_sebelumnya)} onChange={(e) => setForm({ ...form, saldo_sebelumnya: parseThousands(e.target.value) })} style={{ paddingLeft: 36, padding: "14px 14px 14px 36px", fontSize: 15.5 }} />
                   </div>
                 </div>
               ) : (
-                <div style={{ background: "var(--surface-alt)", border: `1px solid ${(parseFloat(form.saldo_sebelumnya) || 0) < 0 ? "rgba(239,68,68,0.4)" : "var(--border)"}`, borderRadius: 10, padding: "10px 12px", marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontSize: 11.5, color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: 5 }}>
-                    <Icon name="history" size={13} /> Saldo sebelumnya <span style={{ color: "var(--text-faint)" }}>(otomatis)</span>
-                  </span>
-                  <span className="mono" style={{ fontSize: 13.5, fontWeight: 600, color: (parseFloat(form.saldo_sebelumnya) || 0) < 0 ? "var(--danger-text)" : "var(--text-primary)" }}>{rupiah(form.saldo_sebelumnya)}</span>
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ background: "var(--surface-alt)", border: `1px solid ${(parseFloat(form.saldo_sebelumnya) || 0) < 0 ? "rgba(239,68,68,0.4)" : "var(--border)"}`, borderRadius: 10, padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 11.5, color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: 5 }}>
+                      <Icon name="history" size={13} /> Saldo sebelumnya
+                      <span style={{ color: "var(--text-faint)" }}>
+                        (otomatis{lastVisitedPrev ? ` dari ${monthLabel(lastVisitedPrev.period)}` : ""})
+                      </span>
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="mono" style={{ fontSize: 13.5, fontWeight: 600, color: (parseFloat(form.saldo_sebelumnya) || 0) < 0 ? "var(--danger-text)" : "var(--text-primary)" }}>
+                        {rupiah(form.saldo_sebelumnya)}
+                      </span>
+                      {canEdit && (
+                        <span onClick={() => setEditingSb(true)} style={{ cursor: "pointer", fontSize: 11, color: "#F4B740", textDecoration: "underline" }}>
+                          Ubah
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {hasCarryMismatch && canEdit && (
+                    <div style={{ marginTop: 6, background: "var(--warning-bg)", border: "1px solid rgba(245,158,11,0.35)", borderRadius: 8, padding: "7px 10px", fontSize: 11.5, color: "var(--warning-text)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span>
+                        Sisa akhir <b>{monthLabel(lastVisitedPrev.period)}</b> adalah <b>{rupiah(expectedCarry)}</b> (melewati bulan tidak visit).
+                      </span>
+                      <span
+                        onClick={() => setForm((f) => ({ ...f, saldo_sebelumnya: String(Math.round(expectedCarry)) }))}
+                        style={{ cursor: "pointer", fontWeight: 700, textDecoration: "underline", whiteSpace: "nowrap" }}
+                      >
+                        Gunakan {rupiah(expectedCarry)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -776,16 +881,16 @@ export default function AuditKeuangan({ profile }) {
               </div>
 
               <div>
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 7 }}>
-                    <Icon name="wallet" size={13} /> {usesSheetSaldo ? "Sisa saldo (otomatis dari spreadsheet)" : "Sisa saldo (hitung fisik uang kas)"}
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 7 }}>
+                  <Icon name="wallet" size={13} /> {usesSheetSaldo ? "Sisa saldo (otomatis dari spreadsheet)" : "Sisa saldo (hitung fisik uang kas)"}
                 </label>
                 <div style={{ position: "relative" }}>
                   <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", color: "var(--text-faint)", fontSize: 14.5 }}>Rp</span>
-                    <input className="input" type="text" inputMode="numeric" placeholder={usesSheetSaldo && sheetLoading ? "Memuat saldo..." : "0"} disabled={!canEdit || usesSheetSaldo} value={formatThousands(autoSaldo ? autoSaldo.balance : (usesSheetSaldo ? "" : form.sisa_saldo))} onChange={(e) => setForm({ ...form, sisa_saldo: parseThousands(e.target.value) })} style={{ paddingLeft: 36, padding: "14px 14px 14px 36px", fontSize: 15.5 }} />
+                  <input className="input" type="text" inputMode="numeric" placeholder={usesSheetSaldo && sheetLoading ? "Memuat saldo..." : "0"} disabled={!canEdit || usesSheetSaldo} value={formatThousands(autoSaldo ? autoSaldo.balance : (usesSheetSaldo ? "" : form.sisa_saldo))} onChange={(e) => setForm({ ...form, sisa_saldo: parseThousands(e.target.value) })} style={{ paddingLeft: 36, padding: "14px 14px 14px 36px", fontSize: 15.5 }} />
                 </div>
-                  {autoSaldo && <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 5 }}>Saldo terakhir tab {sheetKeyForBranch(selectedBranch.name)}, baris {autoSaldo.row}. Diperbarui otomatis setiap 2 menit.</div>}
-                  {usesSheetSaldo && sheetError && <div style={{ fontSize: 11, color: "var(--danger-text)", marginTop: 5 }}>Saldo spreadsheet belum tersedia: {sheetError}</div>}
-                  {usesSheetSaldo && !sheetLoading && !sheetError && !autoSaldo && <div style={{ fontSize: 11, color: "var(--danger-text)", marginTop: 5 }}>Tab spreadsheet untuk {selectedBranch.name} belum ditemukan.</div>}
+                {autoSaldo && <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 5 }}>Saldo terakhir tab {sheetKeyForBranch(selectedBranch.name)}, baris {autoSaldo.row}. Diperbarui otomatis setiap 2 menit.</div>}
+                {usesSheetSaldo && sheetError && <div style={{ fontSize: 11, color: "var(--danger-text)", marginTop: 5 }}>Saldo spreadsheet belum tersedia: {sheetError}</div>}
+                {usesSheetSaldo && !sheetLoading && !sheetError && !autoSaldo && <div style={{ fontSize: 11, color: "var(--danger-text)", marginTop: 5 }}>Tab spreadsheet untuk {selectedBranch.name} belum ditemukan.</div>}
                 {canEdit && !usesSheetSaldo && (
                   <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 5 }}>
                     Hasil hitungan rumus: {rupiah(sisaHitung)}{" "}
@@ -805,7 +910,7 @@ export default function AuditKeuangan({ profile }) {
 
                 {current.bawaanMinus < 0 && (
                   <div style={{ background: "var(--danger-bg)", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 8, padding: "9px 12px", marginBottom: 14, fontSize: 11.5, color: "var(--danger-text)" }}>
-                    <b>{"\u26a0\ufe0f"} Bawaan minus dari bulan lalu: {rupiah(current.bawaanMinus)}</b> {"\u2014"} ini ikut ngurangin kas tersedia bulan ini, jadi % Posisi Kas di bawah keliatan lebih tinggi dari performa bulan ini doang. Lihat "% Posisi Murni" buat angka tanpa efek ini.
+                    <b>{"\u26a0\ufe0f"} Bawaan minus dari kunjungan lalu: {rupiah(current.bawaanMinus)}</b> {"\u2014"} ini ikut ngurangin kas tersedia bulan ini, jadi % Posisi Kas di bawah keliatan lebih tinggi dari performa bulan ini doang. Lihat "% Posisi Murni" buat angka tanpa efek ini.
                   </div>
                 )}
 
@@ -876,14 +981,15 @@ export default function AuditKeuangan({ profile }) {
 
       <div style={{ padding: "20px 28px" }}>
         {(() => {
-          const stats = branches.map((b) => latestOf((entriesByBranch[b.id] || {})[viewPeriod])).map((e) => (e ? computeStatus(e, settings) : null));
-          const audited = stats.filter(Boolean);
+          const latestList = branches.map((b) => latestOf((entriesByBranch[b.id] || {})[viewPeriod])).filter(Boolean);
+          const tvCount = latestList.filter((e) => e.tidak_visit).length;
+          const audited = latestList.filter((e) => !e.tidak_visit).map((e) => computeStatus(e, settings)).filter(Boolean);
           const auditedCount = audited.length;
           const avgPosisi = auditedCount ? audited.reduce((s, c) => s + c.posisi, 0) / auditedCount : null;
           const alertCount = audited.filter((c) => c.tone === "bad").length;
           return (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14, marginBottom: 20 }}>
-              <SummaryCard label="Cabang sudah diaudit" value={`${auditedCount} / ${branches.length}`} />
+              <SummaryCard label="Cabang diaudit (visit)" value={`${auditedCount} / ${branches.length}${tvCount > 0 ? ` (${tvCount} TV)` : ""}`} />
               <SummaryCard label="Rata-rata Posisi Kas" value={avgPosisi !== null ? pct(avgPosisi) : "\u2014"} />
               <SummaryCard label="Perlu Pengecekan (alert)" value={alertCount} color={alertCount > 0 ? "var(--danger-text)" : "#1a9e6e"} />
             </div>
@@ -899,7 +1005,7 @@ export default function AuditKeuangan({ profile }) {
               <div className="mono" style={{ fontWeight: 600, minWidth: 130, textAlign: "center", fontSize: 13.5 }}>{monthLabel(viewPeriod)}</div>
               <button className="btn-ghost" onClick={() => setViewPeriod(addMonthsToPeriod(viewPeriod, 1))} style={{ padding: "6px 10px" }}>{">"}</button>
             </div>
-            <select className="input" style={{ width: 200 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <select className="input" style={{ width: 220 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
               {FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
             </select>
           </div>
@@ -999,7 +1105,7 @@ function KeuanganHistoryChart({ entriesByBranch, branchId, settings }) {
   const shown = Object.keys(byPeriod)
     .sort()
     .map((period) => {
-      const latest = latestOf(byPeriod[period]);
+      const latest = latestOf((byPeriod[period] || []).filter((e) => !e.tidak_visit));
       if (!latest) return null;
       const st = computeStatus(latest, settings);
       return { period, posisi: st?.posisi || 0, sisa: st?.sisa ?? 0 };
@@ -1053,8 +1159,6 @@ function KeuanganHistoryChart({ entriesByBranch, branchId, settings }) {
           );
         })}
       </svg>
-      {/* Baris Sisa Saldo per bulan — bulan yang minus ditandain merah, biar keliatan
-          jelas efek "domino" yang ngerembet ke bulan berikutnya. */}
       <div style={{ display: "flex", gap: 6, marginTop: 10, minWidth: W, paddingLeft: padL - 6 }}>
         {shown.map((p, i) => (
           <div key={i} style={{ flex: 1, textAlign: "center", minWidth: 58 }}>
@@ -1071,7 +1175,7 @@ function KeuanganHistoryChart({ entriesByBranch, branchId, settings }) {
       </div>
       {shown.some((p) => p.sisa < 0) && (
         <div style={{ fontSize: 10.5, color: "var(--text-faint)", marginTop: 8 }}>
-          <span style={{ color: "#a32020", fontWeight: 700 }}>Merah</span> = Sisa Saldo minus bulan itu {"\u2014"} otomatis ngurangin kas tersedia bulan berikutnya.
+          <span style={{ color: "#a32020", fontWeight: 700 }}>Merah</span> = Sisa Saldo minus bulan itu {"\u2014"} otomatis ngurangin kas tersedia kunjungan berikutnya.
         </div>
       )}
     </div>
