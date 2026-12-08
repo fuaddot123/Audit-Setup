@@ -927,4 +927,763 @@ export default function LaporanBulanan({ profile }) {
         s.addText("COMPUTER", { x: 10.9, y: 0.72, w: 2.1, h: 0.25, align: "right", fontSize: 9, bold: true, color: WHITE, charSpacing: 1, margin: 0 });
 
         s.addText("K L A   C O M P U T E R", { x: 0, y: 2.15, w: 13.33, h: 0.4, align: "center", fontSize: 15, color: GOLD, bold: true, charSpacing: 3, margin: 0 });
-        s.addText("REPORT MONTHLY", { x: 0, y: 2.55, w: 13.
+        s.addText("REPORT MONTHLY", { x: 0, y: 2.55, w: 13.33, h: 0.9, align: "center", fontSize: 44, color: WHITE, bold: true, margin: 0 });
+
+        s.addShape(pptx.ShapeType.rect, { x: 1, y: 3.62, w: 11.33, h: 0.022, fill: { color: GOLD } });
+        s.addShape(pptx.ShapeType.triangle, { x: 6.43, y: 3.6, w: 0.24, h: 0.13, fill: { color: PURPLE }, line: { color: GOLD, width: 1.25 }, rotate: 180 });
+
+        s.addText([
+          { text: "\u{1F4C5}  ", options: { fontSize: 16, color: GOLD } },
+          { text: periodeLabel(period), options: { fontSize: 18, color: WHITE, bold: true } },
+        ], { x: 0, y: 3.85, w: 13.33, h: 0.45, align: "center", margin: 0 });
+
+        s.addShape(pptx.ShapeType.rect, { x: 5.9, y: 4.42, w: 0.6, h: 0.014, fill: { color: "6b5f96" } });
+        s.addShape(pptx.ShapeType.ellipse, { x: 6.62, y: 4.395, w: 0.09, h: 0.09, fill: { color: GOLD } });
+        s.addShape(pptx.ShapeType.rect, { x: 6.83, y: 4.42, w: 0.6, h: 0.014, fill: { color: "6b5f96" } });
+
+        s.addText("Divisi Audit Internal \u2014 PT. KLA Teknologi Indonesia", { x: 0, y: 4.6, w: 13.33, h: 0.4, align: "center", fontSize: 13, color: "CFC7E6", margin: 0 });
+
+        const values0 = [
+          { icon: "\u{1F6E1}\u{FE0F}", label: "INTEGRITAS" },
+          { icon: "\u{1F50D}", label: "PROFESIONAL" },
+          { icon: "\u{1F4C8}", label: "AKUNTABEL" },
+          { icon: "\u{1F465}", label: "KOLABORATIF" },
+        ];
+        const vw0 = 2.3, vStartX0 = (13.33 - vw0 * values0.length) / 2, vY0 = 5.55;
+        values0.forEach((v, i) => {
+          const vx = vStartX0 + i * vw0;
+          s.addText(v.icon, { x: vx, y: vY0, w: vw0, h: 0.45, align: "center", fontSize: 22, margin: 0 });
+          s.addText(v.label, { x: vx, y: vY0 + 0.5, w: vw0, h: 0.3, align: "center", fontSize: 10.5, bold: true, color: "CFC7E6", charSpacing: 1, margin: 0 });
+          if (i > 0) s.addShape(pptx.ShapeType.rect, { x: vx, y: vY0 + 0.05, w: 0.012, h: 0.65, fill: { color: "6b5f96" } });
+        });
+      }
+
+      // ── 2. Tujuan & Ruang Lingkup ──
+      {
+        const s = newSlide();
+        addGradientHeader(s, 1.15);
+        s.addText("TUJUAN DAN RUANG LINGKUP", { x: 0.4, y: 0.15, w: 8, h: 0.45, fontSize: 22, bold: true, color: WHITE, margin: 0 });
+        s.addText("AUDIT INTERNAL", { x: 0.4, y: 0.6, w: 6, h: 0.32, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+        s.addShape(pptx.ShapeType.roundRect, { x: 7.3, y: 0.38, w: 2.55, h: 0.42, rectRadius: 0.21, fill: { color: "3D2A72" }, line: { color: GOLD, width: 1 } });
+        s.addText(`\u{1F4C5}  Periode Audit: ${periodeLabel(period)}`, { x: 7.3, y: 0.38, w: 2.55, h: 0.42, fontSize: 10.5, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
+        addLogo(s, 11.3, 0.32);
+
+        function scopeColumn(x, w, icon, title, items) {
+          s.addShape(pptx.ShapeType.roundRect, { x: x + 0.42, y: 1.42, w: w - 0.42, h: 0.5, rectRadius: 0.08, fill: { color: PURPLE } });
+          s.addShape(pptx.ShapeType.ellipse, { x, y: 1.3, w: 0.72, h: 0.72, fill: { color: WHITE }, line: { color: PURPLE, width: 1.75 } });
+          s.addText(icon, { x, y: 1.3, w: 0.72, h: 0.72, fontSize: 22, align: "center", valign: "middle", margin: 0 });
+          s.addText(title, { x: x + 0.85, y: 1.42, w: w - 0.95, h: 0.5, fontSize: 13.5, bold: true, color: WHITE, valign: "middle", margin: 0 });
+
+          const cardTop = 2.05;
+          const itemH = 0.72;
+          const cardH = items.length * itemH + 0.3;
+          s.addShape(pptx.ShapeType.roundRect, { x, y: cardTop, w, h: cardH, rectRadius: 0.1, fill: { color: "FBFAFF" }, line: { color: "EDE9F7", width: 1 } });
+          items.forEach((it, i) => {
+            const yy = cardTop + 0.15 + i * itemH;
+            s.addShape(pptx.ShapeType.roundRect, { x: x + 0.18, y: yy + 0.06, w: 0.55, h: 0.55, rectRadius: 0.09, fill: { color: "EDE9FB" } });
+            s.addText(it.icon, { x: x + 0.18, y: yy + 0.06, w: 0.55, h: 0.55, fontSize: 17, align: "center", valign: "middle", margin: 0 });
+            s.addShape(pptx.ShapeType.rect, { x: x + 0.86, y: yy + 0.08, w: 0.022, h: 0.5, fill: { color: GOLD } });
+            s.addText(it.text, { x: x + 1.0, y: yy, w: w - 1.15, h: itemH - 0.06, fontSize: 12, color: "222222", valign: "middle", margin: 0 });
+          });
+        }
+
+        scopeColumn(0.4, 5.9, "\u{1F3AF}", "TUJUAN AUDIT", [
+          { icon: "\u{1F4E6}", text: "Menilai pengelolaan stok barang di seluruh cabang" },
+          { icon: "\u{1F6E1}\u{FE0F}", text: "Menilai kesehatan stok dan potensi risiko selisih" },
+          { icon: "\u{1F4CB}", text: "Memastikan aset & inventaris tercatat dan terjaga" },
+          { icon: "\u{1F4DD}", text: "Menilai kepatuhan SOP Operasional" },
+          { icon: "\u{1F45B}", text: "Menilai pengelolaan keuangan & kas kecil" },
+          { icon: "\u{1F50D}", text: "Mengidentifikasi temuan & area perbaikan cabang" },
+        ]);
+
+        scopeColumn(6.9, 6.0, "\u{1F4CB}", "RUANG LINGKUP AUDIT", [
+          { icon: "\u{1F5A5}\u{FE0F}", text: "Audit Stock Opname & Display" },
+          { icon: "\u{1F4CB}", text: "Audit Inventaris" },
+          { icon: "\u{1F4B5}", text: "Audit Kas Kecil" },
+          { icon: "\u2705", text: "Audit Kepatuhan SOP" },
+          { icon: "\u{1F3E2}", text: `Audit pada ${auditedRows.length} Cabang` },
+        ]);
+      }
+
+      // ── 3. Ringkasan Hasil Audit ──
+      {
+        const s = newSlide();
+        addGradientHeader(s, 1.15);
+        s.addText("RINGKASAN HASIL AUDIT", { x: 0.4, y: 0.15, w: 9, h: 0.5, fontSize: 24, bold: true, color: WHITE, margin: 0 });
+        s.addText([
+          { text: `\u{1F4C5} Periode Audit: ${periodeLabel(period)}`, options: { fontSize: 12, color: "E4DCFF", bold: true } },
+          { text: "     |     ", options: { fontSize: 12, color: "8A7BC2" } },
+          { text: `\u{1F3EA} Total Cabang di Audit: ${auditedRows.length} Cabang`, options: { fontSize: 12, color: "E4DCFF", bold: true } },
+        ], { x: 0.4, y: 0.72, w: 9, h: 0.35, margin: 0 });
+        addLogo(s, 11.3, 0.32);
+
+        s.addShape(pptx.ShapeType.ellipse, { x: 0.4, y: 1.45, w: 0.55, h: 0.55, fill: { color: PURPLE } });
+        s.addText("\u{1F4CB}", { x: 0.4, y: 1.45, w: 0.55, h: 0.55, fontSize: 16, align: "center", valign: "middle", margin: 0 });
+        s.addText("SUMMARY AUDIT", { x: 1.05, y: 1.5, w: 4.5, h: 0.45, fontSize: 16, bold: true, color: PURPLE, margin: 0 });
+        s.addShape(pptx.ShapeType.line, { x: 1.05, y: 1.98, w: 1.6, h: 0, line: { color: PURPLE, width: 1.5 } });
+
+        const summaryCards = [
+          { icon: "\u{1F3E0}", label: "Cabang dengan Data SOP", value: `${auditedRows.length} Cabang`, bg: "EDE9FB", fg: PURPLE },
+          { icon: "\u{1F31F}", label: "Sangat Baik (\u226590%)", value: `${kondisiSangatBaik} Cabang`, bg: "E3F6EC", fg: "1a9e6e" },
+          { icon: "\u{1F44D}", label: "Baik (80-89%)", value: `${kondisiBaik} Cabang`, bg: "E9F6E9", fg: "2f9e46" },
+          { icon: "\u26A0", label: "Cukup (70-79%)", value: `${kondisiPerhatian} Cabang`, bg: "FDF0DC", fg: AMBER },
+          { icon: "\u26D4", label: "Perlu Perbaikan (<70%)", value: `${kondisiBerisiko} Cabang`, bg: "FBE4E4", fg: RED },
+        ];
+        summaryCards.forEach((c, i) => {
+          const yy = 2.15 + i * 0.86;
+          s.addShape(pptx.ShapeType.roundRect, { x: 0.4, y: yy, w: 5.4, h: 0.75, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "E9E4F5", width: 1 } });
+          s.addShape(pptx.ShapeType.rect, { x: 0.4, y: yy, w: 0.06, h: 0.75, fill: { color: c.fg } });
+          s.addShape(pptx.ShapeType.roundRect, { x: 0.62, y: yy + 0.14, w: 0.47, h: 0.47, rectRadius: 0.1, fill: { color: c.bg } });
+          s.addText(c.icon, { x: 0.62, y: yy + 0.14, w: 0.47, h: 0.47, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+          s.addText(c.label, { x: 1.32, y: yy + 0.09, w: 4.3, h: 0.28, fontSize: 10, color: "444444", margin: 0 });
+          s.addText(c.value, { x: 1.32, y: yy + 0.35, w: 4.3, h: 0.38, fontSize: 16, bold: true, color: c.fg, margin: 0 });
+        });
+
+        const belumAdaDataCount = rows.filter((r) => !r.sopCur).length;
+        const tidakVisitSOPCount = rows.filter((r) => r.tidakVisitSOP).length;
+        const cabangBaruSOPCount = rows.filter((r) => r.sopCur && !r.tidakVisitSOP && r.sopCur?.data?.cabang_baru).length;
+        const exclNoteParts = [];
+        if (cabangBaruSOPCount) exclNoteParts.push(`\u2b50 ${cabangBaruSOPCount} Cabang Baru`);
+        if (tidakVisitSOPCount) exclNoteParts.push(`\u{1F6AB} ${tidakVisitSOPCount} Tidak Visit`);
+        if (belumAdaDataCount) exclNoteParts.push(`\u23F3 ${belumAdaDataCount} Belum Ada Data`);
+        if (exclNoteParts.length) {
+          const noteY = 2.15 + summaryCards.length * 0.86 + 0.06;
+          s.addText(
+            `${exclNoteParts.join("   \u00b7   ")}  \u2014 di luar ${auditedRows.length} cabang di atas (total ${branches.length} cabang)`,
+            { x: 0.4, y: noteY, w: 5.4, h: 0.4, fontSize: 9.5, italic: true, color: "888888", margin: 0 }
+          );
+        }
+
+        s.addShape(pptx.ShapeType.ellipse, { x: 6.9, y: 1.45, w: 0.55, h: 0.55, fill: { color: PURPLE } });
+        s.addText("\u2757", { x: 6.9, y: 1.45, w: 0.55, h: 0.55, fontSize: 16, align: "center", valign: "middle", margin: 0, color: WHITE });
+        s.addText("TEMUAN TERBANYAK", { x: 7.55, y: 1.5, w: 5.3, h: 0.45, fontSize: 16, bold: true, color: PURPLE, margin: 0 });
+        s.addShape(pptx.ShapeType.line, { x: 7.55, y: 1.98, w: 1.6, h: 0, line: { color: PURPLE, width: 1.5 } });
+        s.addText("Item checklist yang paling sering TIDAK terpenuhi", { x: 7.55, y: 2.02, w: 5.3, h: 0.28, fontSize: 9, italic: true, color: GREY, margin: 0 });
+
+        if (top5Temuan.length) {
+          top5Temuan.forEach((item, i) => {
+            const yy = 2.55 + i * 0.98;
+            s.addShape(pptx.ShapeType.roundRect, { x: 6.9, y: yy, w: 0.48, h: 0.48, rectRadius: 0.1, fill: { color: PURPLE } });
+            s.addText(String(i + 1), { x: 6.9, y: yy, w: 0.48, h: 0.48, fontSize: 16, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
+            s.addText(String(item.text || ""), { x: 7.58, y: yy - 0.03, w: 5.25, h: 0.6, fontSize: 12.5, bold: true, color: "222222", valign: "middle", margin: 0 });
+            if (i < top5Temuan.length - 1) {
+              s.addShape(pptx.ShapeType.line, { x: 6.9, y: yy + 0.72, w: 5.8, h: 0, line: { color: "DDDDDD", width: 0.75, dashType: "dash" } });
+            }
+          });
+        } else {
+          s.addText("Tidak ada temuan signifikan bulan ini.", { x: 6.9, y: 2.55, w: 5.8, h: 0.6, fontSize: 12, color: "666666" });
+        }
+      }
+
+      // ── 4. Kesehatan Stok (dipecah jadi 3 slide: tabel Bulan Lalu, tabel Bulan Ini, kartu Ringkasan) ──
+      {
+        const kesRowsPrevAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
+
+        const kesTh = [
+          { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Cabang", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11 } },
+          { text: "Sk. Temuan", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Sk. Rugi", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Sk. Total", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Indikator", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "% Sehat", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+        ];
+        function kesTableRows(detailKey) {
+          const body = kesRowsPrevAll.map((r, i) => {
+            const d = r[detailKey];
+            if (!d || !d.hasData || d.tidakVisit) {
+              return [
+                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
+                { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+                { text: "TIDAK VISIT", options: { colspan: 5, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
+              ];
+            }
+            const info = kesehatanStatusInfo(d.pct);
+            return [
+              { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+              { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+              { text: String(d.skorTemuan), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.skorRugi), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.skorTotal), options: { fontSize: 10.5, align: "center", bold: true } },
+              { text: String(info?.lbl || "\u2014"), options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: cleanHex(info?.color, PURPLE) } } },
+              { text: `${textBar(d.pct)}  ${Math.round((Number(d.pct) || 0) * 100)}%`, options: { fontSize: 9, align: "center", bold: true, color: d.pct < 0.5 ? RED : "1a9e6e" } },
+            ];
+          });
+          const validPct = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).map((d) => d.pct);
+          const avgPct = validPct.length ? validPct.reduce((s, v) => s + v, 0) / validPct.length : 0;
+          const totalSkor = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).reduce((s, d) => s + d.skorTotal, 0);
+          body.push([
+            { text: "TOTAL / RATA-RATA", options: { colspan: 4, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
+            { text: String(totalSkor), options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+            { text: "", options: { fill: { color: PURPLE } } },
+            { text: `${Math.round(avgPct * 100)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+          ]);
+          return body;
+        }
+
+        function kesTableSlide(labelBulan, periodLbl, detailKey) {
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("KESEHATAN STOK CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([kesTh].concat(kesTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 3.2, 1.7, 1.4, 1.5, 2.1, 2.1], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+        }
+        kesTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kesPrevDetail");
+        kesTableSlide("BULAN INI", periodeLabel(period), "kesCurDetail");
+
+        // ── Slide kartu ringkasan ──
+        const s = newSlide();
+        addGradientHeader(s, 0.85);
+        s.addText("KESEHATAN STOK CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
+        addLogo(s, 11.3, 0.18);
+
+        const cardX = 0.7, cardW = 5.7, cardX2 = 6.9, cardW2 = 5.7;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "EEEAFB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(prevPeriod).toUpperCase()}`, { x: cardX + 0.2, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "8a80a8", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4C8}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(kesPrevAvg !== null ? `${Math.round(kesPrevAvg * 100)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 0.2, 2.28, 2.35, 0.08, kesPrevAvg, "DCD5F0", PURPLE);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4C8}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(kesNow !== null ? `${Math.round(kesNow * 100)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 3.15, 2.28, 2.35, 0.08, kesNow, "F0DFC0", "b0966a");
+
+        const trendUp = kesPrevAvg !== null && kesNow !== null && kesNow >= kesPrevAvg;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("TREN 6 BULAN TERAKHIR", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
+        if (kesPrevAvg !== null && kesNow !== null) {
+          s.addText(`${trendUp ? "\u25B2" : "\u25BC"} ${Math.abs(Math.round((kesNow - kesPrevAvg) * 100))} poin`, { x: cardX + 3.3, y: 2.78, w: 2.2, h: 0.32, fontSize: 12.5, bold: true, color: trendUp ? GREEN : RED, align: "right", margin: 0 });
+        }
+        addTrendChart(s, cardX + 0.1, 3.2, cardW - 0.2, 1.5, kesTrend, 0);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const kesBermasalahBranches = rows.filter((r) => r.kesPct !== null && r.kesPct < 0.7).map((r) => r.branch.name);
+        const ringkasanLines = [
+          ...(kesPrevAvg !== null && kesNow !== null
+            ? boldBullet(`${Math.round(kesPrevAvg * 100)}% \u2192 ${Math.round(kesNow * 100)}%`, ` \u2014 ${trendUp ? "membaik" : "menurun"}`, trendUp ? GREEN : RED)
+            : boldBullet("\u2014", " Data pembanding bulan lalu belum lengkap.")),
+          ...(kesBermasalahBranches.length
+            ? boldBullet(`${kesBermasalahBranches.length} cabang`, ` perlu tindak lanjut: ${kesBermasalahBranches.join(", ")}`, RED)
+            : boldBullet("0 cabang", " bermasalah \u2014 semua di atas ambang aman.", GREEN)),
+        ];
+        s.addText(ringkasanLines, { x: cardX + 0.2, y: 5.5, w: 2.65, h: 1.55, fontSize: 10.5, color: "444444", valign: "top", margin: 0 });
+
+        const kesValid = kesTrend.map((v, i) => ({ v, p: trendPeriods[i] })).filter((o) => o.v !== null && Number.isFinite(o.v));
+        if (kesValid.length) {
+          const peakO = kesValid.reduce((a, b) => (b.v > a.v ? b : a));
+          const lowO = kesValid.reduce((a, b) => (b.v < a.v ? b : a));
+          const delta = Math.round((kesValid[kesValid.length - 1].v - kesValid[0].v) * 100);
+          const stats = [
+            { icon: "\u{1F538}", c: GREEN, l: "PUNCAK", val: `${Math.round(peakO.v * 100)}%`, sub: shortMonth(peakO.p) },
+            { icon: "\u{1F53B}", c: RED, l: "TERENDAH", val: `${Math.round(lowO.v * 100)}%`, sub: shortMonth(lowO.p) },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, 6 bulan" },
+          ];
+          const colStep = 0.88;
+          stats.forEach((st, i) => {
+            const sx = cardX + 3.05 + i * colStep;
+            s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
+            s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 14, bold: true, color: PURPLE, margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+          });
+        }
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX2, y: 1.15, w: cardW2, h: 6.0, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("KETERANGAN INDIKATOR", { x: cardX2 + 0.2, y: 1.3, w: 5, h: 0.3, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const legendItems = [
+          { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali", r: "\u226585%", d: "Kondisi sangat baik" },
+          { c: "2f9e9e", icon: "\u{1F514}", l: "Terpantau", r: "70-84%", d: "Temuan ringan, masih toleran" },
+          { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: "50-69%", d: "Perlu tindakan korektif" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Perlu Perhatian", r: "<50%", d: "Risiko tinggi, tindak lanjut" },
+        ];
+        legendItems.forEach((it, i) => {
+          const yy = 1.85 + i * 1.15;
+          s.addShape(pptx.ShapeType.ellipse, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fill: { color: it.c } });
+          s.addText(it.icon, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fontSize: 20, align: "center", valign: "middle", margin: 0 });
+          s.addText(it.l, { x: cardX2 + 1.05, y: yy - 0.02, w: 2.3, h: 0.32, fontSize: 13, bold: true, color: "222222", margin: 0 });
+          s.addText(it.r, { x: cardX2 + 1.05, y: yy + 0.3, w: 1.4, h: 0.3, fontSize: 11.5, color: "666666", margin: 0 });
+          s.addText(it.d, { x: cardX2 + 1.05, y: yy + 0.6, w: 4.3, h: 0.3, fontSize: 10, color: "777777", margin: 0 });
+          if (i < legendItems.length - 1) s.addShape(pptx.ShapeType.rect, { x: cardX2 + 0.25, y: yy + 0.92, w: cardW2 - 0.5, h: 0.012, fill: { color: "EEEAF5" } });
+        });
+      }
+
+      // ── 4b. Daftar Selisih Barang (dari Stock Opname di Berita Acara) ──
+      {
+        const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+        const rpS = (n) => `Rp${Math.round(n).toLocaleString("id-ID")}`;
+        const selisihList = branches.map((b) => {
+          const items = [];
+          (beCurRes.data || [])
+            .filter((e) => e.branch_id === b.id && !e.tidak_visit)
+            .sort((x, y) => (x.audit_date || "").localeCompare(y.audit_date || ""))
+            .forEach((e) => {
+              const baris = [...(Array.isArray(e.stock_opname_kat1) ? e.stock_opname_kat1 : []), ...(Array.isArray(e.stock_opname_kat2) ? e.stock_opname_kat2 : [])];
+              baris.filter((r) => r && r.status === "Selisih").forEach((r) => {
+                const adaBarang = Array.isArray(r.barang) && r.barang.length;
+                const daftar = adaBarang ? r.barang : [{ nama: "", kategori: r.kategori, merek: r.merek, qty: r.qty, harga: r.harga }];
+                daftar.forEach((bg, bi) => {
+                  const kosongSemua = !(String(bg.nama || "").trim() || String(bg.kategori || "").trim() || toNum(bg.harga) || !(bg.qty === "" || bg.qty == null));
+                  if (daftar.length > 1 && kosongSemua) return;
+                  const qtyKosong = bg.qty === "" || bg.qty == null;
+                  const qty = qtyKosong ? 1 : toNum(bg.qty);
+                  const harga = toNum(bg.harga);
+                  items.push({ namaTetap: r.nama || "\u2014", namaHilang: (bg.nama && String(bg.nama).trim()) || "", kategori: bg.kategori || "", qty, qtyKosong, harga, nilai: qty * harga, keterangan: bi === 0 ? (r.keterangan || "") : "" });
+                });
+              });
+            });
+          return { branch: b, items, total: items.reduce((s2, it) => s2 + it.nilai, 0) };
+        }).filter((x) => x.items.length > 0);
+
+        if (selisihList.length) {
+          const th = (t, align) => ({ text: t, options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 12.5, align: align || "center" } });
+          const tot = (t, extra) => ({ text: t, options: Object.assign({ fontSize: 12.5, bold: true, fill: { color: PURPLE }, color: WHITE }, extra || {}) });
+          const grandTotal = selisihList.reduce((s2, x) => s2 + Math.round(x.total), 0);
+          const grandItems = selisihList.reduce((s2, x) => s2 + x.items.length, 0);
+          const tblBorder = { type: "solid", color: "E5E5E5", pt: 0.5 };
+
+          function selisihSlideBase(subtitle) {
+            const s = newSlide();
+            addGradientHeader(s, 0.85);
+            s.addText("DAFTAR SELISIH BARANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+            s.addText(subtitle, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+            addLogo(s, 11.3, 0.18);
+            return s;
+          }
+
+          {
+            const s = selisihSlideBase(`${periodeLabel(period)} \u2014 Ringkasan per Cabang`);
+            const body = selisihList.map((x, i) => [
+              { text: String(i + 1), options: { fontSize: 12.5, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+              { text: String(x.branch.name || ""), options: { fontSize: 12.5, bold: true } },
+              { text: String(x.items.length), options: { fontSize: 12.5, align: "center" } },
+              { text: x.total ? rpS(x.total) : "\u2014", options: { fontSize: 12.5, align: "center", bold: true, color: x.total ? RED : "808080" } },
+            ]);
+            body.push([
+              tot("TOTAL SELISIH BARANG", { colspan: 2 }),
+              tot(String(grandItems), { align: "center" }),
+              tot(grandTotal ? rpS(grandTotal) : "\u2014", { align: "center" }),
+            ]);
+            s.addTable([[th("No"), th("Cabang", "left"), th("Jumlah Barang"), th("Nilai Selisih")]].concat(body), { x: 0.35, y: 1.15, w: 12.6, colW: [0.7, 5.5, 3.0, 3.4], border: tblBorder, autoPage: false, margin: [4, 6, 4, 6] });
+          }
+
+          const estLines = (txt, cpl) => Math.max(1, Math.ceil(String(txt || "").length / cpl));
+          const rowH = (it) => Math.max(estLines(it.namaTetap, 14), estLines(it.namaHilang, 25), estLines(it.kategori, 11), estLines(it.keterangan, 40)) * 0.2 + 0.14;
+          const MAX_H = 5.0;
+          selisihList.forEach((x) => {
+            const halaman = [];
+            let cur = [], h = 0;
+            x.items.forEach((it) => {
+              const rh = rowH(it);
+              if (cur.length && h + rh > MAX_H) { halaman.push(cur); cur = []; h = 0; }
+              cur.push(it); h += rh;
+            });
+            if (cur.length) halaman.push(cur);
+            let nomor = 0;
+            halaman.forEach((chunk, pg) => {
+              const s = selisihSlideBase(`${periodeLabel(period)} \u2014 ${x.branch.name}` + (halaman.length > 1 ? ` (${pg + 1}/${halaman.length})` : ""));
+              const body = chunk.map((it) => {
+                nomor += 1;
+                return [
+                  { text: String(nomor), options: { fontSize: 12, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+                  { text: String(it.namaTetap || "\u2014"), options: { fontSize: 12, bold: true } },
+                  { text: String(it.namaHilang || "\u2014"), options: { fontSize: 11.5 } },
+                  { text: String(it.kategori || "\u2014"), options: { fontSize: 11.5 } },
+                  { text: it.qtyKosong ? "\u2014" : String(it.qty), options: { fontSize: 12, align: "center" } },
+                  { text: it.harga ? rpS(it.harga) : "\u2014", options: { fontSize: 11.5, align: "center" } },
+                  { text: it.harga ? rpS(it.nilai) : "\u2014", options: { fontSize: 11.5, align: "center", bold: true, color: RED } },
+                  { text: String(it.keterangan || ""), options: { fontSize: 10.5 } },
+                ];
+              });
+              if (pg === halaman.length - 1) {
+                body.push([
+                  tot(`TOTAL ${String(x.branch.name || "").toUpperCase()}`, { colspan: 6 }),
+                  tot(rpS(x.total), { align: "center" }),
+                  tot(""),
+                ]);
+              }
+              s.addTable([[th("No"), th("Nama Barang Tetap", "left"), th("Nama Barang Hilang", "left"), th("Kategori", "left"), th("Selisih"), th("Harga"), th("Nilai Selisih"), th("Keterangan", "left")]].concat(body),
+                { x: 0.35, y: 1.15, w: 12.6, colW: [0.5, 1.7, 3.0, 1.3, 0.8, 1.2, 1.3, 2.8], border: tblBorder, autoPage: false, margin: [3, 5, 3, 5] });
+            });
+          });
+        }
+      }
+
+      // ── 5. Service Ratio (dipecah jadi 3 slide) ──
+      {
+        const svcRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
+
+        const svcTh = [
+          { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Cabang", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11 } },
+          { text: "Ratio Laptop", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Ratio Aksesoris", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Status", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+        ];
+        function svcTableRows(detailKey) {
+          const body = svcRowsAll.map((r, i) => {
+            const d = r[detailKey];
+            if (!d || !d.hasData || d.tidakVisit) {
+              return [
+                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
+                { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+                { text: "TIDAK VISIT", options: { colspan: 3, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
+              ];
+            }
+            if (d.isLegacy) {
+              const infoLegacy = serviceStatusInfo(d.ratio);
+              return [
+                { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+                { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+                { text: `Data lama (gabungan): ${(d.ratio * 100).toFixed(2)}%`, options: { colspan: 2, fontSize: 9.5, italic: true, align: "center", color: "888888" } },
+                { text: String(infoLegacy?.lbl || "\u2014"), options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: cleanHex(infoLegacy?.color, PURPLE) } } },
+              ];
+            }
+            const infoLaptop = laptopStatusInfo(d.ratioLaptop);
+            const infoAksesoris = serviceStatusInfo(d.ratioAksesoris);
+            const worstInfo = infoLaptop.lbl === "Perlu Perhatian" || infoAksesoris.lbl === "Perlu Perhatian" ? (infoAksesoris.lbl === "Perlu Perhatian" ? infoAksesoris : infoLaptop)
+              : infoLaptop.lbl === "Monitoring" || infoAksesoris.lbl === "Monitoring" ? (infoLaptop.lbl === "Monitoring" ? infoLaptop : infoAksesoris)
+              : infoLaptop;
+            return [
+              { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+              { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+              { text: `${(d.ratioLaptop * 100).toFixed(2)}%`, options: { fontSize: 10.5, align: "center", bold: true, color: cleanHex(infoLaptop?.color, PURPLE) } },
+              { text: `${(d.ratioAksesoris * 100).toFixed(2)}%`, options: { fontSize: 10.5, align: "center", bold: true, color: cleanHex(infoAksesoris?.color, PURPLE) } },
+              { text: String(worstInfo?.lbl || "\u2014"), options: { fontSize: 10, align: "center", bold: true, color: WHITE, fill: { color: cleanHex(worstInfo?.color, PURPLE) } } },
+            ];
+          });
+          const valid = svcRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.isLegacy);
+          const avgLaptop = valid.length ? valid.reduce((s2, d) => s2 + d.ratioLaptop, 0) / valid.length : null;
+          const avgAksesoris = valid.length ? valid.reduce((s2, d) => s2 + d.ratioAksesoris, 0) / valid.length : null;
+          body.push([
+            { text: "RATA-RATA", options: { colspan: 2, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
+            { text: avgLaptop === null ? "\u2014" : `${(avgLaptop * 100).toFixed(2)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+            { text: avgAksesoris === null ? "\u2014" : `${(avgAksesoris * 100).toFixed(2)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+            { text: "", options: { fill: { color: PURPLE } } },
+          ]);
+          return body;
+        }
+
+        function svcTableSlide(labelBulan, periodLbl, detailKey) {
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("SERVICE RATIO CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([svcTh].concat(svcTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 4.0, 2.6, 2.6, 2.8], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addText("Status = yang terburuk antara Laptop & Aksesoris (bukan rata-rata) \u2014 audit sebelum periode split ditandai \"Data lama (gabungan)\".", { x: 0.35, y: 6.9, w: 12.6, h: 0.3, fontSize: 8.5, italic: true, color: "999999", margin: 0 });
+        }
+        svcTableSlide("BULAN LALU", periodeLabel(prevPeriod), "svcPrevDetail");
+        svcTableSlide("BULAN INI", periodeLabel(period), "svcCurDetail");
+
+        // ── Slide kartu ringkasan ──
+        const s = newSlide();
+        addGradientHeader(s, 0.85);
+        s.addText("SERVICE RATIO CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
+        addLogo(s, 11.3, 0.18);
+
+        const cardX = 0.7, cardW = 5.7, cardX2 = 6.9, cardW2 = 5.7;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "EEEAFB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(prevPeriod).toUpperCase()}`, { x: cardX + 0.2, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "8a80a8", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4C9}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(svcPrevAvg !== null ? `${(svcPrevAvg * 100).toFixed(2)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 0.2, 2.28, 2.35, 0.08, svcPrevAvg !== null ? svcPrevAvg / 0.005 : 0, "DCD5F0", PURPLE);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4C9}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(svcNow !== null ? `${(svcNow * 100).toFixed(2)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 3.15, 2.28, 2.35, 0.08, svcNow !== null ? svcNow / 0.005 : 0, "F0DFC0", "b0966a");
+
+        const svcTrendGood = svcPrevAvg !== null && svcNow !== null && svcNow <= svcPrevAvg;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("TREN 6 BULAN TERAKHIR", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
+        if (svcPrevAvg !== null && svcNow !== null) {
+          s.addText(`${svcTrendGood ? "\u25BC" : "\u25B2"} ${Math.abs((svcNow - svcPrevAvg) * 100).toFixed(2)}%`, { x: cardX + 3.3, y: 2.78, w: 2.2, h: 0.32, fontSize: 12.5, bold: true, color: svcTrendGood ? GREEN : RED, align: "right", margin: 0 });
+        }
+        addTrendChartDual(s, cardX + 0.1, 3.2, cardW - 0.2, 1.5, svcLaptopTrend, svcAksesorisTrend, "Laptop", "Aksesoris", 2, svcTrend);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const svcBermasalahBranches = rows.filter((r) => {
+          const d = r.svcCurDetail;
+          if (!d || !d.hasData || d.tidakVisit) return false;
+          if (d.isLegacy) return serviceStatusInfo(d.ratio || 0).lbl === "Perlu Perhatian";
+          return laptopStatusInfo(d.ratioLaptop || 0).lbl === "Perlu Perhatian" || serviceStatusInfo(d.ratioAksesoris || 0).lbl === "Perlu Perhatian";
+        }).map((r) => r.branch.name);
+        const svcRingkasanLines = [
+          ...(svcPrevAvg !== null && svcNow !== null
+            ? boldBullet(`${(svcPrevAvg * 100).toFixed(2)}% \u2192 ${(svcNow * 100).toFixed(2)}%`, ` \u2014 ${svcTrendGood ? "membaik" : "meningkat"}`, svcTrendGood ? GREEN : RED)
+            : boldBullet("\u2014", " Data pembanding bulan lalu belum lengkap.")),
+          ...(svcBermasalahBranches.length
+            ? boldBullet(`${svcBermasalahBranches.length} cabang`, ` perlu tindak lanjut: ${svcBermasalahBranches.join(", ")}`, RED)
+            : boldBullet("0 cabang", " bermasalah \u2014 semua di atas ambang aman.", GREEN)),
+        ];
+        s.addText(svcRingkasanLines, { x: cardX + 0.2, y: 5.5, w: 2.65, h: 1.55, fontSize: 10.5, color: "444444", valign: "top", margin: 0 });
+
+        const svcValid = svcTrend.map((v, i) => ({ v, p: trendPeriods[i] })).filter((o) => o.v !== null && Number.isFinite(o.v));
+        if (svcValid.length) {
+          const lowO = svcValid.reduce((a, b) => (b.v < a.v ? b : a));
+          const highO = svcValid.reduce((a, b) => (b.v > a.v ? b : a));
+          const delta = ((svcValid[svcValid.length - 1].v - svcValid[0].v) * 100);
+          const stats = [
+            { icon: "\u{1F538}", c: GREEN, l: "TERBAIK", val: `${(lowO.v * 100).toFixed(2)}%`, sub: shortMonth(lowO.p) },
+            { icon: "\u{1F53B}", c: RED, l: "TERBURUK", val: `${(highO.v * 100).toFixed(2)}%`, sub: shortMonth(highO.p) },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`, sub: "poin, 6 bulan" },
+          ];
+          const colStep = 0.88;
+          stats.forEach((st, i) => {
+            const sx = cardX + 3.05 + i * colStep;
+            s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
+            s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+          });
+        }
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX2, y: 1.15, w: cardW2, h: 6.0, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("KETERANGAN INDIKATOR", { x: cardX2 + 0.2, y: 1.3, w: 5, h: 0.3, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const svcLegendItems = [
+          { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali", r: "Laptop \u22641% \u00b7 Aksesoris \u22640,22%", d: "Rasio service sehat" },
+          { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: "Laptop 1-2% \u00b7 Aksesoris 0,22-0,33%", d: "Perlu dipantau berkala" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Perlu Perhatian", r: "Laptop >2% \u00b7 Aksesoris >0,33%", d: "Perlu tindak lanjut" },
+        ];
+        svcLegendItems.forEach((it, i) => {
+          const yy = 1.85 + i * 1.15;
+          s.addShape(pptx.ShapeType.ellipse, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fill: { color: it.c } });
+          s.addText(it.icon, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fontSize: 20, align: "center", valign: "middle", margin: 0 });
+          s.addText(it.l, { x: cardX2 + 1.05, y: yy - 0.02, w: 2.3, h: 0.32, fontSize: 13, bold: true, color: "222222", margin: 0 });
+          s.addText(it.r, { x: cardX2 + 1.05, y: yy + 0.3, w: 4.3, h: 0.3, fontSize: 9.5, color: "666666", margin: 0 });
+          s.addText(it.d, { x: cardX2 + 1.05, y: yy + 0.6, w: 4.3, h: 0.3, fontSize: 10, color: "777777", margin: 0 });
+          if (i < svcLegendItems.length - 1) s.addShape(pptx.ShapeType.rect, { x: cardX2 + 0.25, y: yy + 0.92, w: cardW2 - 0.5, h: 0.012, fill: { color: "EEEAF5" } });
+        });
+      }
+
+      // ── 6. Audit Keuangan (dipecah jadi 3 slide) ──
+      {
+        const keuColorMap = { good: "1a9e6e", warn: "b07212", bad: "a32020" };
+        const keuRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
+
+        const keuTh = [
+          { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Cabang", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11 } },
+          { text: "Saldo Masuk", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Pengeluaran", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Sisa Saldo", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Indikator", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "% Posisi", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+        ];
+        function keuTableRows(detailKey) {
+          const body = keuRowsAll.map((r, i) => {
+            const d = r[detailKey];
+            if (!d || !d.hasData || d.tidakVisit) {
+              return [
+                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
+                { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+                { text: "TIDAK VISIT", options: { colspan: 5, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
+              ];
+            }
+            const isBaru = d.cabangBaru;
+            const barFilled = d.tone === "good" ? 1 : d.tone === "warn" ? 0.6 : 0.2;
+            return [
+              { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+              { text: isBaru ? `\u2b50 ${r.branch.name}` : String(r.branch.name || ""), options: { fontSize: 10.3, bold: true } },
+              { text: `Rp${d.saldoMasuk.toLocaleString("id-ID")}`, options: { fontSize: 10.2, align: "center" } },
+              { text: `Rp${d.pengeluaran.toLocaleString("id-ID")}`, options: { fontSize: 10.2, align: "center" } },
+              { text: `Rp${d.sisa.toLocaleString("id-ID")}`, options: { fontSize: 10.2, align: "center", color: d.sisa < 0 ? RED : "333333" } },
+              isBaru
+                ? { text: "CABANG BARU", options: { fontSize: 9, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
+                : { text: String(d.indikator || "\u2014"), options: { fontSize: 9.5, align: "center", bold: true, color: WHITE, fill: { color: cleanHex(keuColorMap[d.tone], PURPLE) } } },
+              { text: `${textBar(barFilled)}  ${(d.posisi * 100).toFixed(1)}%`, options: { fontSize: 9, align: "center", bold: true, color: d.tone === "bad" ? RED : "1a9e6e" } },
+            ];
+          });
+          const valid = keuRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit);
+          const avgPosisi = valid.length ? valid.reduce((s2, d) => s2 + d.posisi, 0) / valid.length : 0;
+          const totalPengeluaran = valid.reduce((s2, d) => s2 + d.pengeluaran, 0);
+          body.push([
+            { text: "TOTAL / RATA-RATA", options: { colspan: 3, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
+            { text: `Rp${totalPengeluaran.toLocaleString("id-ID")}`, options: { fontSize: 10.2, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+            { text: "", options: { fill: { color: PURPLE } } },
+            { text: "", options: { fill: { color: PURPLE } } },
+            { text: `${(avgPosisi * 100).toFixed(1)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+          ]);
+          return body;
+        }
+
+        function keuTableSlide(labelBulan, periodLbl, detailKey) {
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("AUDIT KAS KECIL CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+        }
+        keuTableSlide("BULAN LALU", periodeLabel(prevPeriod), "keuPrevDetail");
+        keuTableSlide("BULAN INI", periodeLabel(period), "keuCurDetail");
+
+        // ── Slide kartu ringkasan ──
+        const s = newSlide();
+        addGradientHeader(s, 0.85);
+        s.addText("AUDIT KAS KECIL CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
+        addLogo(s, 11.3, 0.18);
+
+        const cardX = 0.7, cardW = 5.7, cardX2 = 6.9, cardW2 = 5.7;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "EEEAFB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(prevPeriod).toUpperCase()}`, { x: cardX + 0.2, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "8a80a8", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4B0}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(keuPrevAvg !== null ? `${Math.round(keuPrevAvg * 100)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 0.2, 2.28, 2.35, 0.08, keuPrevAvg, "DCD5F0", PURPLE);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
+        s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4B0}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
+        s.addText(keuNowAvg !== null ? `${Math.round(keuNowAvg * 100)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
+        addProgressBar(s, cardX + 3.15, 2.28, 2.35, 0.08, keuNowAvg, "F0DFC0", "b0966a");
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("TREN POSISI KAS 6 BULAN", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
+        s.addText(`${negBalanceNow} cabang minus`, { x: cardX + 3.3, y: 2.78, w: 2.2, h: 0.32, fontSize: 12.5, bold: true, color: negBalanceNow > 0 ? RED : GREEN, align: "right", margin: 0 });
+        addTrendChart(s, cardX + 0.1, 3.2, cardW - 0.2, 1.5, keuTrend, 0);
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const keuNegRows = rows.filter((r) => r.sisa !== null && r.sisa < 0).map((r) => r.branch.name);
+        const keuRingkasanLines = [
+          ...boldBullet(`Rp${totalKasKeluar.toLocaleString("id-ID")}`, " total pengeluaran kas kecil bulan ini"),
+          ...(keuNegRows.length
+            ? boldBullet(`${keuNegRows.length} cabang`, ` saldo minus: ${keuNegRows.join(", ")}`, RED)
+            : boldBullet("0 cabang", " saldo minus bulan ini.", GREEN)),
+        ];
+        s.addText(keuRingkasanLines, { x: cardX + 0.2, y: 5.5, w: 2.65, h: 1.55, fontSize: 10.5, color: "444444", valign: "top", margin: 0 });
+
+        const keuValid = keuTrend.map((v, i) => ({ v, p: trendPeriods[i] })).filter((o) => o.v !== null && Number.isFinite(o.v));
+        if (keuValid.length) {
+          const lowO = keuValid.reduce((a, b) => (b.v < a.v ? b : a));
+          const highO = keuValid.reduce((a, b) => (b.v > a.v ? b : a));
+          const delta = Math.round((keuValid[keuValid.length - 1].v - keuValid[0].v) * 100);
+          const stats = [
+            { icon: "\u{1F538}", c: GREEN, l: "TERBAIK", val: `${Math.round(lowO.v * 100)}%`, sub: shortMonth(lowO.p) },
+            { icon: "\u{1F53B}", c: RED, l: "TERBURUK", val: `${Math.round(highO.v * 100)}%`, sub: shortMonth(highO.p) },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, 6 bulan" },
+          ];
+          const colStep = 0.88;
+          stats.forEach((st, i) => {
+            const sx = cardX + 3.05 + i * colStep;
+            s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
+            s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 14, bold: true, color: PURPLE, margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+          });
+        }
+
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX2, y: 1.15, w: cardW2, h: 6.0, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("KETERANGAN INDIKATOR", { x: cardX2 + 0.2, y: 1.3, w: 5, h: 0.3, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
+        const keuLegendItems = [
+          { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali / Efisien", r: `\u2264${keuSettings.efisien}%`, d: "Posisi kas aman" },
+          { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: `${keuSettings.efisien}-${keuSettings.monitoring}%`, d: "Perlu dipantau" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Tindak Lanjut / Pengecekan", r: `>${keuSettings.monitoring}%`, d: "Perlu tindak lanjut" },
+        ];
+        keuLegendItems.forEach((it, i) => {
+          const yy = 1.85 + i * 1.15;
+          s.addShape(pptx.ShapeType.ellipse, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fill: { color: it.c } });
+          s.addText(it.icon, { x: cardX2 + 0.25, y: yy, w: 0.6, h: 0.6, fontSize: 20, align: "center", valign: "middle", margin: 0 });
+          s.addText(it.l, { x: cardX2 + 1.05, y: yy - 0.02, w: 3.6, h: 0.32, fontSize: 12.5, bold: true, color: "222222", margin: 0 });
+          s.addText(it.r, { x: cardX2 + 1.05, y: yy + 0.3, w: 1.8, h: 0.3, fontSize: 11.5, color: "666666", margin: 0 });
+          s.addText(it.d, { x: cardX2 + 1.05, y: yy + 0.6, w: 4.3, h: 0.3, fontSize: 10, color: "777777", margin: 0 });
+          if (i < keuLegendItems.length - 1) s.addShape(pptx.ShapeType.rect, { x: cardX2 + 0.25, y: yy + 0.92, w: cardW2 - 0.5, h: 0.012, fill: { color: "EEEAF5" } });
+        });
+      }
+
+      // ── 7. Kepatuhan SOP (dipecah jadi 3 slide) ──
+      {
+        const kepRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
+
+        const kepTh = [
+          { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Cabang", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11 } },
+          { text: "SOP", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Stok", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Keu.", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Aset", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "Total", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+          { text: "% Skor", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
+        ];
+        function kepTableRows(detailKey) {
+          const body = kepRowsAll.map((r, i) => {
+            const d = r[detailKey];
+            if (!d || !d.hasData || d.tidakVisit || d.isLegacy || d.pct == null) {
+              return [
+                { text: String(i + 1), options: { fontSize: 10.5, align: "center" } },
+                { text: String(r.branch.name || ""), options: { fontSize: 10.5, bold: true } },
+                { text: "TIDAK VISIT", options: { colspan: 6, fontSize: 10.5, bold: true, align: "center", fill: { color: "DDE6F7" }, color: PURPLE } },
+              ];
+            }
+            const isBaru = d.cabangBaru;
+            const info = kategoriInfo(d.pct);
+            return [
+              { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
+              { text: isBaru ? `\u2b50 ${r.branch.name}` : String(r.branch.name || ""), options: { fontSize: 10.3, bold: true } },
+              { text: String(d.sopTemuan), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.stokTemuan), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.keuanganTemuan), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.asetTemuan), options: { fontSize: 10.5, align: "center" } },
+              { text: String(d.totalTemuan), options: { fontSize: 10.5, align: "center", bold: true } },
+              isBaru
+                ? { text: "BARU", options: { fontSize: 9, align: "center", bold: true, color: WHITE, fill: { color: "F4B740" } } }
+                : { text: `${textBar(d.pct)} ${Math.round(d.pct * 100)}%`, options: { fontSize: 8.5, align: "center", bold: true, color: WHITE, fill: { color: cleanHex(info?.color, PURPLE) } } },
+            ];
+          });
+          const valid = kepRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.cabangBaru && d.pct != null);
+          const avgPct = valid.length ? valid.reduce((s2, d) => s2 + d.pct, 0) / valid.length : 0;
+          const totalTemuanAll = valid.reduce((s2, d) => s2 + d.totalTemuan, 0);
+          body.push([
+            { text: "TOTAL / RATA-RATA", options: { colspan: 6, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
+            { text: String(totalTemuanAll), options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+            { text: `${Math.round(avgPct * 100)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
+          ]);
+          return body;
+        }
+
+        function kepTableSlide(labelBulan, periodLbl, detailKey) {
+          const s = newSlide();
+          addGradientHeader(s, 0.85);
+          s.addText("KEPATUHAN SOP CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
+          addLogo(s, 11.3, 0.18);
+          s.addTable([kepTh].concat(kepTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 3.4, 1.35, 1.35, 1.35, 1.2, 1.35, 2.05], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+        }
+        kepTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kepPrevDetail");
+        kepTableSlide("BULAN INI", periodeLabel(period), "kepCurDetail");
+
+        // ── Slide kartu ringkasan ──
+        const s = newSlide();
+        addGradientHeader(s, 0.85);
+        s.addText("KEPATUHAN SOP CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
+        addLogo(s, 11.3, 0.18);
+
+        const cardX = 0.7, cardW = 5.7, cardX2 = 6.9, cardW2 = 5.7;
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 1.15, w: cardW, h: 1.4, rectRadius: 0.08, fill: { color: "EEEAFB" }, line: { color: "E4DFF2", width: 0.75 } });
+        s.addText("SKOR KEPATUHAN BULAN INI", { x: cardX + 0.2, y: 1.28, w: 4, h: 0.32, fontSize: 11, bold: true, color: "8a80a8", margin: 0 });
+        s.addText(kepatuhanAvg !== null ? `${Math.round(kepatuhanAvg * 100)}%` : "\u2014", { x: cardX + 0.2, y: 1.6, w: 3, h: 0.85, fontSize: 36, bold: true, color: PURPLE, margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: cardX + 4.6, y: 1.32, w: 0.55, h: 0.55, fill: { color: "FFFFFF" } });
+        s.addText("\u{1F4CB}", { x: cardX + 4.6, y: 1.32, w: 0.55, h: 0.55, fontSize: 20, align: "center", valign: "middle", margin: 0 });
+        s.addText(`${totalTemuanKepatuhan} Temuan`, { x: cardX + 3.3, y: 1.95, w: 1.85, h: 0.35, fontSize: 11.5, bold: true, color: RED, align: "right", margin: 0 });
+        addProgressBar(s, cardX + 0.2, 2.35, 5.3, 0.08, kepatuhanAvg, "DCD5F0", PURPLE);
+
+        const kepTrendUp = kepatuhanTrend
