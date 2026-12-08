@@ -29,7 +29,7 @@ const MODULE_DEFS = [
   { key: "sop", label: "SOP" },
   { key: "svc", label: "Service Ratio" },
   { key: "kes", label: "Kesehatan Stok" },
-  { key: "keu", label: "Audit Keuangan" },
+  { key: "keu", label: "Audit Kas Kecil" },
   { key: "inv", label: "Inventaris" },
 ];
 function dateOfEntry(moduleKey, entry) {
@@ -150,40 +150,6 @@ function loadPptxGenJS() {
     script.onerror = () => reject(new Error("Gagal memuat pustaka pptxgenjs dari CDN. Cek koneksi internet."));
     document.head.appendChild(script);
   });
-}
-
-// Konversi gambar eksternal ke data URL JPEG/PNG yang aman buat PowerPoint desktop
-// (menghindari masalah format WebP, CORS/404, atau gambar rusak yang bikin XML slide korup).
-async function toSafeDataUrl(url) {
-  if (!url || typeof url !== "string") return null;
-  if (url.startsWith("data:image/")) return url;
-  try {
-    const res = await fetch(url, { mode: "cors" });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    if (!blob || !blob.type.startsWith("image/")) return null;
-    const objUrl = URL.createObjectURL(blob);
-    const img = await new Promise((resolve, reject) => {
-      const el = new Image();
-      el.crossOrigin = "anonymous";
-      el.onload = () => resolve(el);
-      el.onerror = reject;
-      el.src = objUrl;
-    });
-    const w = img.naturalWidth || img.width || 800;
-    const h = img.naturalHeight || img.height || 600;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    URL.revokeObjectURL(objUrl);
-    return canvas.toDataURL("image/jpeg", 0.85);
-  } catch {
-    return null;
-  }
 }
 
 // ── Temuan Berulang: helper (permintaan atasan) ──
@@ -336,6 +302,7 @@ export default function LaporanBulanan({ profile }) {
       // spesifik (Cur/Prev); isoOr buat query tren (.in beberapa bulan sekaligus).
       const isolate = profile?.role === "auditor";
       const ISOLATION_START_PERIOD = "2026-08";
+      const isPersonalView = isolate && period >= ISOLATION_START_PERIOD;
       function isoEq(q, p, ownerField = "submitted_by") {
         return isolate && p >= ISOLATION_START_PERIOD ? q.eq(ownerField, profile.id) : q;
       }
@@ -383,19 +350,27 @@ export default function LaporanBulanan({ profile }) {
       const selectedBranchIdSet = new Set(branches.map((b) => b.id));
 
       // ── Rata-rata company-wide per bulan (6 bulan terakhir) — buat chart tren ──
+      // Cabang Baru & Tidak Visit dikecualikan dari rata-rata, konsisten sama aturan di tempat lain.
+      // Cuma cabang yang lolos filter BranchMultiSelect yang ikut dihitung, biar konsisten sama tabel & kartu ringkasan.
       function monthlyAvg(records, valueKey, isJsonb, moduleKey) {
         return trendPeriods.map((p) => {
           const inMonth = records.filter((r) => r.period === p && selectedBranchIdSet.has(r.branch_id));
+          // Resolve ke audit paling baru per cabang dulu (bisa ada >1 audit per cabang per bulan),
+          // baru dirata-ratain — sebelumnya semua audit ke-hitung, bikin beda tipis sama kartu ringkasan.
           const byBranch = {};
           const dateOf = (rec) => (isJsonb ? rec.data?.audit_date : rec.audit_date) || "";
           inMonth.forEach((r) => {
             const key = r.branch_id;
             if (isNewerAudit(r, byBranch[key], dateOf)) byBranch[key] = r;
           });
+          // Buat bulan yang lagi digenerate, hormatin pilihan manual di panel multi-audit,
+          // biar sama persis kayak kartu skor.
           if (moduleKey && p === period) {
             Object.keys(byBranch).forEach((branchId) => {
               const chosenId = choices[`${branchId}|${moduleKey}`];
               if (!chosenId) return;
+              // String() di kedua sisi — branchId dari Object.keys() SELALU string,
+              // r.branch_id asli bisa number. Tanpa ini pilihan manual gagal senyap.
               const match = inMonth.find((r) => String(r.branch_id) === String(branchId) && String(r.id) === String(chosenId));
               if (match) byBranch[branchId] = match;
             });
@@ -411,6 +386,9 @@ export default function LaporanBulanan({ profile }) {
       }
       const kesTrend = monthlyAvg(kesTrendRes.data || [], "kesehatan_pct", true, "kes");
       const svcTrend = monthlyAvg(svcTrendRes.data || [], "ratio", true, "svc");
+      // Tren KHUSUS Laptop/Aksesoris — dipisah dari svcTrend di atas, dan sengaja EXCLUDE audit
+      // lama (pre-split) biar bulan lama nggak kebaca "0%" palsu (monthlyAvg generik nganggep
+      // field kosong = 0, padahal maksudnya "belum ada data buat metrik ini").
       function monthlyAvgSplit(records, valueKey) {
         return trendPeriods.map((p) => {
           const inMonth = records.filter((r) => r.period === p && selectedBranchIdSet.has(r.branch_id));
@@ -434,12 +412,14 @@ export default function LaporanBulanan({ profile }) {
       const svcLaptopTrend = monthlyAvgSplit(svcTrendRes.data || [], "ratio_laptop");
       const svcAksesorisTrend = monthlyAvgSplit(svcTrendRes.data || [], "ratio_aksesoris");
       const keuTrend = (() => {
+        // Audit Keuangan nggak nyimpen "posisi" langsung, jadi dihitung dari field mentah dulu per baris.
         return trendPeriods.map((p) => {
           const inMonth = (keuTrendRes.data || []).filter((r) => r.period === p && selectedBranchIdSet.has(r.branch_id));
           const byBranch = {};
           inMonth.forEach((r) => {
             if (isNewerAudit(r, byBranch[r.branch_id], (rec) => rec.audit_date)) byBranch[r.branch_id] = r;
           });
+          // Buat bulan yang lagi digenerate, hormatin pilihan manual di panel multi-audit.
           if (p === period) {
             Object.keys(byBranch).forEach((branchId) => {
               const chosenId = choices[`${branchId}|keu`];
@@ -457,12 +437,16 @@ export default function LaporanBulanan({ profile }) {
 
       // Kepatuhan SOP gabungan — 4 sumber sekaligus, per bulan
       const kepatuhanTrend = (() => {
+        // Semua sumber di-resolve ke audit paling baru per cabang+bulan dulu (bisa ada >1 audit),
+        // baru digabung — sebelumnya numpuk semua audit, bikin beda tipis sama kartu ringkasan.
         function latestByBranchPeriodKey(records, dateOf, moduleKey) {
           const map = {};
           records.filter((r) => selectedBranchIdSet.has(r.branch_id)).forEach((r) => {
             const key = `${r.branch_id}|${r.period}`;
             if (isNewerAudit(r, map[key], dateOf)) map[key] = r;
           });
+          // Buat bulan yang lagi digenerate (period ini), hormatin pilihan manual di panel
+          // multi-audit — biar sama persis kayak kartu skor, bukan asal ambil yang terbaru.
           if (moduleKey) {
             Object.keys(map).forEach((key) => {
               const [branchId, p] = key.split("|");
@@ -515,6 +499,7 @@ export default function LaporanBulanan({ profile }) {
       };
 
       // ── Deteksi cabang yang punya lebih dari 1 audit bulan ini di modul manapun ──
+      // Kalau ada yang belum dipastikan pilihannya, tampilkan panel pilihan dulu, jangan lanjut generate.
       const needsChoice = [];
       MODULE_DEFS.forEach((m) => {
         const grouped = groupedCur[m.key];
@@ -522,7 +507,7 @@ export default function LaporanBulanan({ profile }) {
           const entries = grouped[branchId];
           if (entries.length <= 1) return;
           const key = `${branchId}|${m.key}`;
-          if (choices[key]) return;
+          if (choices[key]) return; // sudah dipilih user
           const branch = branches.find((b) => String(b.id) === String(branchId));
           needsChoice.push({
             branchId, branchName: branch?.name || branchId, moduleKey: m.key, moduleLabel: m.label,
@@ -567,6 +552,11 @@ export default function LaporanBulanan({ profile }) {
 
         const svcRatio = svcCur && !svcCur.data?.tidak_visit ? Number(svcCur.data?.ratio) || 0 : null;
         const svcRatioPrev = svcPrev && !svcPrev.data?.tidak_visit ? Number(svcPrev.data?.ratio) || 0 : null;
+        // Detail lengkap Service Ratio (buat tabel per-cabang di slide) — bulan ini & bulan lalu.
+        // Data BARU (udah dipisah Laptop/Aksesoris): pakai laptop/aksesoris/total_unit_laptop/
+        // total_unit_aksesoris/ratio_laptop/ratio_aksesoris. Data LAMA (sebelum dipisah): cuma
+        // punya stok_service/total_unit_cabang/ratio gabungan — dibiarin apa adanya, ditandain
+        // `isLegacy` biar tabel bisa nunjukkin beda formatnya, bukan direkonstruksi jadi 2 angka.
         const svcDetail = (rec) => {
           if (!rec) return { hasData: false, tidakVisit: false };
           if (rec.data?.tidak_visit) return { hasData: true, tidakVisit: true };
@@ -580,6 +570,7 @@ export default function LaporanBulanan({ profile }) {
             totalUnitAksesoris: Number(rec.data?.total_unit_aksesoris) || 0,
             ratioLaptop: Number(rec.data?.ratio_laptop) || 0,
             ratioAksesoris: Number(rec.data?.ratio_aksesoris) || 0,
+            // Field lama, cuma keisi kalau ini record legacy — buat tampilin data lama apa adanya.
             stokService: Number(rec.data?.stok_service) || 0,
             totalUnit: Number(rec.data?.total_unit_cabang) || 0,
             ratio: Number(rec.data?.ratio) || 0,
@@ -590,6 +581,7 @@ export default function LaporanBulanan({ profile }) {
 
         const kesPct = kesCur && !kesCur.data?.tidak_visit ? Number(kesCur.data?.kesehatan_pct) || 0 : null;
         const kesPctPrev = kesPrev && !kesPrev.data?.tidak_visit ? Number(kesPrev.data?.kesehatan_pct) || 0 : null;
+        // Detail lengkap Kesehatan Stok (buat tabel per-cabang di slide) — bulan ini & bulan lalu
         const kesDetail = (rec) => {
           if (!rec) return { hasData: false, tidakVisit: false };
           if (rec.data?.tidak_visit) return { hasData: true, tidakVisit: true };
@@ -609,6 +601,7 @@ export default function LaporanBulanan({ profile }) {
 
         const sisa = keuanganSisa(keuCur);
         const sisaPrev = keuanganSisa(keuPrev);
+        // Detail lengkap Audit Keuangan (buat tabel per-cabang di slide) — bulan ini & bulan lalu
         const keuDetail = (rec) => {
           if (!rec) return { hasData: false, tidakVisit: false };
           if (rec.tidak_visit) return { hasData: true, tidakVisit: true };
@@ -625,6 +618,7 @@ export default function LaporanBulanan({ profile }) {
         const keuCurDetail = keuDetail(keuCur);
         const keuPrevDetail = keuDetail(keuPrev);
 
+        // Kepatuhan gabungan — sekarang dan bulan lalu
         function kepDetail(sopRec, stokRec, keuSisa, invRec) {
           if (!sopRec) return { hasData: false, tidakVisit: false };
           if (sopRec.data?.tidak_visit) return { hasData: true, tidakVisit: true };
@@ -644,6 +638,9 @@ export default function LaporanBulanan({ profile }) {
         const kepatuhan = kepCurDetail.hasData && !kepCurDetail.tidakVisit && !kepCurDetail.isLegacy ? kepCurDetail.pct : null;
         const totalTemuanBranch = kepCurDetail.hasData && !kepCurDetail.tidakVisit && !kepCurDetail.isLegacy ? kepCurDetail.totalTemuan : null;
 
+        // Temuan (foto+catatan) buat slide per-cabang — listFailedItems() otomatis milih
+        // kategori yang pas (baru/lama), jadi audit lama tetep muncul temuan+fotonya, bukan
+        // di-skip total kayak sebelumnya.
         const findings = [];
         if (sopCur && !tidakVisitSOP) {
           const notes = sopCur.data?.notes || {};
@@ -652,6 +649,8 @@ export default function LaporanBulanan({ profile }) {
             findings.push({ text, note: notes[key] || "", media: photos[key] || [], cat: catLabel });
           });
         }
+        // Item Inventaris (dari Berita Acara) yang ditandain "Rusak" — foto buktinya ikut
+        // ditampilin di slide Temuan, sama kayak temuan checklist SOP.
         if (invCur && !invCur.data?.tidak_visit) {
           const invCats = invCur.data?.categories || {};
           Object.keys(invCats).forEach((catName) => {
@@ -671,45 +670,15 @@ export default function LaporanBulanan({ profile }) {
         };
       });
 
-      // Pre-convert gambar temuan ke data URL JPEG yang aman agar tidak merusak XML PPTX
-      setProgress("Menyiapkan gambar temuan\u2026");
-      const dataUrlCache = new Map();
-      const allMediaUrls = new Set();
-      rows.forEach((r) => {
-        (r.findings || []).forEach((f) => {
-          (f.media || []).forEach((m) => {
-            if (m && m.type !== "video" && m.url) allMediaUrls.add(m.url);
-          });
-        });
-      });
-      await Promise.all(
-        Array.from(allMediaUrls).map(async (url) => {
-          const safe = await toSafeDataUrl(url);
-          dataUrlCache.set(url, safe);
-        })
-      );
-      const rowsWithSafeMedia = rows.map((r) => ({
-        ...r,
-        findings: (r.findings || []).map((f) => ({
-          ...f,
-          media: (f.media || [])
-            .map((m) => {
-              if (!m) return null;
-              if (m.type === "video") return m.url ? { ...m } : null;
-              const safeUrl = dataUrlCache.get(m.url);
-              return safeUrl ? { ...m, url: safeUrl } : null;
-            })
-            .filter(Boolean),
-        })),
-      }));
-
       // ── Ringkasan company-wide ──
-      const auditedRows = rowsWithSafeMedia.filter((r) => r.sopScore !== null && !r.sopCur?.data?.cabang_baru);
+      // Cabang Baru dikecualikan, konsisten sama aturan di Ranking Cabang & rata-rata 4 modul lain.
+      const auditedRows = rows.filter((r) => r.sopScore !== null && !r.sopCur?.data?.cabang_baru);
       const kondisiSangatBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Sangat Baik").length;
       const kondisiBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Baik").length;
       const kondisiPerhatian = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Cukup").length;
       const kondisiBerisiko = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Perlu Perbaikan").length;
 
+      // Temuan domain: kategori dengan gagal terbanyak company-wide (dipakai di slide rekomendasi)
       const catFailCount = {};
       auditedRows.forEach((r) => {
         const cats = r.sopCur?.data?.cats || {};
@@ -721,11 +690,19 @@ export default function LaporanBulanan({ profile }) {
       });
       const catLabelMap = {};
       CATS.forEach((c) => { catLabelMap[c.id] = c.label; });
+      const topDomain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 2)
+        .map(([id, n]) => `${catLabelMap[id] || id} (${n} temuan)`);
       const top5Domain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
         .map(([id]) => catLabelMap[id] || id);
 
+      // Temuan terbanyak: item checklist SPESIFIK (bukan kategori) yang paling sering gagal,
+      // dihitung dari cabang-cabang yang lolos filter (`auditedRows`, sudah sesuai pilihan auditor).
+      // Cabang Baru dikecualikan dari ranking ini (datanya tetap ada, cuma nggak ikut nyumbang ke Temuan Terbanyak).
       const itemFailCount = {};
       auditedRows.filter((r) => !r.sopCur?.data?.cabang_baru).forEach((r) => {
+        // Digabung pakai TEKS pertanyaan (bukan key catId_index) — soalnya beberapa kategori
+        // punya ID sama persis antara checklist lama & baru (Gudang, Kasir, dst) tapi ISI
+        // pertanyaannya beda, jadi kalau digabung pakai key doang bisa ketuker/campur.
         listFailedItems(r.sopCur?.data).forEach(({ text }) => {
           itemFailCount[text] = (itemFailCount[text] || 0) + 1;
         });
@@ -734,20 +711,21 @@ export default function LaporanBulanan({ profile }) {
         .map(([text, n]) => ({ text, count: n }));
 
       const avgSvc = (list) => { const v = list.filter((x) => x !== null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
-      const svcNow = avgSvc(rowsWithSafeMedia.filter((r) => !r.svcCurDetail?.cabangBaru).map((r) => r.svcRatio));
-      const svcPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.svcPrevDetail?.cabangBaru).map((r) => r.svcRatioPrev));
-      const kesNow = avgSvc(rowsWithSafeMedia.filter((r) => !r.kesCurDetail?.cabangBaru).map((r) => r.kesPct));
-      const kesPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.kesPrevDetail?.cabangBaru).map((r) => r.kesPctPrev));
+      const svcNow = avgSvc(rows.filter((r) => !r.svcCurDetail?.cabangBaru).map((r) => r.svcRatio));
+      const svcPrevAvg = avgSvc(rows.filter((r) => !r.svcPrevDetail?.cabangBaru).map((r) => r.svcRatioPrev));
+      const kesNow = avgSvc(rows.filter((r) => !r.kesCurDetail?.cabangBaru).map((r) => r.kesPct));
+      const kesPrevAvg = avgSvc(rows.filter((r) => !r.kesPrevDetail?.cabangBaru).map((r) => r.kesPctPrev));
 
-      const negBalanceNow = rowsWithSafeMedia.filter((r) => r.sisa !== null && r.sisa < 0).length;
-      const totalKasKeluar = rowsWithSafeMedia.reduce((s, r) => s + r.pengeluaran, 0);
-      const keuNowAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.keuCurDetail?.cabangBaru).map((r) => r.keuCurDetail?.hasData && !r.keuCurDetail?.tidakVisit ? r.keuCurDetail.posisi : null));
-      const keuPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.keuPrevDetail?.cabangBaru).map((r) => r.keuPrevDetail?.hasData && !r.keuPrevDetail?.tidakVisit ? r.keuPrevDetail.posisi : null));
+      const negBalanceNow = rows.filter((r) => r.sisa !== null && r.sisa < 0).length;
+      const negBalancePrev = rows.filter((r) => r.sisaPrev !== null && r.sisaPrev < 0).length;
+      const totalKasKeluar = rows.reduce((s, r) => s + r.pengeluaran, 0);
+      const keuNowAvg = avgSvc(rows.filter((r) => !r.keuCurDetail?.cabangBaru).map((r) => r.keuCurDetail?.hasData && !r.keuCurDetail?.tidakVisit ? r.keuCurDetail.posisi : null));
+      const keuPrevAvg = avgSvc(rows.filter((r) => !r.keuPrevDetail?.cabangBaru).map((r) => r.keuPrevDetail?.hasData && !r.keuPrevDetail?.tidakVisit ? r.keuPrevDetail.posisi : null));
 
-      const kepatuhanRows = rowsWithSafeMedia.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru);
+      const kepatuhanRows = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru);
       const kepatuhanAvg = kepatuhanRows.length ? kepatuhanRows.reduce((s, r) => s + r.kepatuhan, 0) / kepatuhanRows.length : null;
 
-      const totalTemuanKepatuhan = rowsWithSafeMedia.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + Math.round((1 - r.kepatuhan) * BASELINE), 0);
+      const totalTemuanKepatuhan = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + Math.round((1 - r.kepatuhan) * BASELINE), 0);
 
       const rankedSOP = [...auditedRows].filter((r) => !r.sopCur?.data?.cabang_baru).sort((a, b) => b.sopScore - a.sopScore);
 
@@ -767,8 +745,19 @@ export default function LaporanBulanan({ profile }) {
         return s;
       }
 
+      // pptxgenjs nggak support gradient fill beneran buat shape — jadi "gradient" header
+      // di-simulasiin pakai beberapa kotak solid warna beda-beda yang numpuk halus.
       const PURPLE_DARK = "2E1465";
       const PURPLE_LIGHT = "5B2394";
+      function addGradientHeader(slide, h) {
+        const steps = 40;
+        for (let i = 0; i < steps; i++) {
+          const t = i / (steps - 1);
+          const c = lerpColor(PURPLE_DARK, PURPLE_LIGHT, t);
+          slide.addShape(pptx.ShapeType.rect, { x: (13.33 / steps) * i, y: 0, w: 13.33 / steps + 0.02, h, fill: { color: c } });
+        }
+        slide.addShape(pptx.ShapeType.rect, { x: 0, y: h, w: 13.33, h: 0.04, fill: { color: GOLD } });
+      }
       function lerpColor(c1, c2, t) {
         const a = parseInt(c1, 16), b = parseInt(c2, 16);
         const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
@@ -776,25 +765,8 @@ export default function LaporanBulanan({ profile }) {
         const r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
         return [r, g, bl].map((n) => n.toString(16).padStart(2, "0")).join("").toUpperCase();
       }
-      function drawGradientRects(slide, yTop, h) {
-        const steps = 40;
-        const stepW = 13.33 / steps;
-        for (let i = 0; i < steps; i++) {
-          const t = i / (steps - 1);
-          const c = lerpColor(PURPLE_DARK, PURPLE_LIGHT, t);
-          const x = stepW * i;
-          const w = i === steps - 1 ? 13.33 - x : stepW + 0.01;
-          slide.addShape(pptx.ShapeType.rect, { x, y: yTop, w, h, fill: { color: c } });
-        }
-      }
-      function addGradientHeader(slide, h) {
-        drawGradientRects(slide, 0, h);
-        slide.addShape(pptx.ShapeType.rect, { x: 0, y: h, w: 13.33, h: 0.04, fill: { color: GOLD } });
-      }
-      function addGradientBackground(slide) {
-        drawGradientRects(slide, 0, 7.5);
-      }
 
+      // Bullet dengan bagian depan ditebalin (buat angka/jumlah) + sisa kalimat normal.
       function boldBullet(boldPart, restPart, color) {
         return [
           { text: boldPart, options: { bullet: { code: "2022" }, bold: true, color: color || PURPLE } },
@@ -814,7 +786,12 @@ export default function LaporanBulanan({ profile }) {
       }
 
       function addHeader(slide, tag) {
-        drawGradientRects(slide, 0, 0.55);
+        const steps = 40;
+        for (let i = 0; i < steps; i++) {
+          const t = i / (steps - 1);
+          const c = lerpColor(PURPLE_DARK, PURPLE_LIGHT, t);
+          slide.addShape(pptx.ShapeType.rect, { x: (13.33 / steps) * i, y: 0, w: 13.33 / steps + 0.02, h: 0.55, fill: { color: c } });
+        }
         slide.addShape(pptx.ShapeType.rect, { x: 0, y: 0.55, w: 13.33, h: 0.04, fill: { color: GOLD } });
         slide.addText(tag, { x: 0.4, y: 0, w: 7, h: 0.55, fontSize: 13, bold: true, color: WHITE, valign: "middle", margin: 0 });
         slide.addText(periodeLabel(period), { x: 7.5, y: 0, w: 3.0, h: 0.55, fontSize: 11, color: GOLD, align: "right", valign: "middle", margin: 0 });
@@ -835,10 +812,10 @@ export default function LaporanBulanan({ profile }) {
         return d.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
       }
 
+      // Chart tren garis 6 bulan terakhir — dipakai bareng di slide Kesehatan Stok, Service Ratio, Audit Keuangan.
+      // trendArr: array 6 nilai (fraksi 0-1) sejajar sama trendPeriods, null kalau bulan itu nggak ada data.
       function addTrendChart(s, x, y, w, h, trendArr, decimals) {
-        const points = trendPeriods
-          .map((p, i) => ({ label: shortMonth(p), value: trendArr[i] }))
-          .filter((pt) => pt.value !== null && Number.isFinite(Number(pt.value)));
+        const points = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr[i] })).filter((pt) => pt.value !== null);
         if (points.length < 2) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
@@ -847,13 +824,15 @@ export default function LaporanBulanan({ profile }) {
         const vMin = Math.min(...vals), vMax = Math.max(...vals);
         const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.5 : 3);
         const axisMin = Math.max(0, Math.floor(vMin - pad));
-        const axisMax = Math.max(axisMin + 1, Math.ceil(vMax + pad));
-        const cx = x + 0.05, cy = y + 0.05, cw = Math.max(0.5, w - 0.1), ch = Math.max(0.5, h - 0.1);
+        const axisMax = Math.ceil(vMax + pad);
+        const cx = x + 0.05, cy = y + 0.05, cw = w - 0.1, ch = h - 0.1;
         const labels = points.map((pt) => pt.label);
         const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
 
+        // Kartu gelap di belakang chart, biar match gaya area-fill ungu gelap kayak di dashboard.
         s.addShape(pptx.ShapeType.roundRect, { x, y, w, h, rectRadius: 0.05, fill: { color: "1A1530" } });
 
+        // Layer 1: area buat gradient fill + sumbu (tanpa label, biar nggak dobel sama layer 2)
         s.addChart(pptx.ChartType.area, [{ name: "a", labels, values: vals }], {
           x: cx, y: cy, w: cw, h: ch,
           chartColors: ["8B5CF6"], chartColorsOpacity: 40,
@@ -865,6 +844,7 @@ export default function LaporanBulanan({ profile }) {
           catGridLine: { style: "none" },
           chartArea: { fill: { color: "1A1530" } }, plotArea: { fill: { color: "1A1530" } },
         });
+        // Layer 2: line transparan cuma buat titik lingkaran + label angka (numpuk pas di atas layer 1)
         s.addChart(pptx.ChartType.line, [{ name: "b", labels, values: vals }], {
           x: cx, y: cy, w: cw, h: ch,
           chartColors: ["8B5CF6"],
@@ -876,16 +856,22 @@ export default function LaporanBulanan({ profile }) {
           catAxisHidden: true, valAxisHidden: true,
           valAxisMinVal: axisMin, valAxisMaxVal: axisMax,
           catGridLine: { style: "none" }, valGridLine: { style: "none" },
-          chartArea: { fill: { color: "none" } }, plotArea: { fill: { color: "none" } },
+          chartArea: { fill: { type: "none" } }, plotArea: { fill: { type: "none" } },
         });
       }
 
-      // Filter ketat agar tidak ada nilai null yang masuk ke ChartType.line (penyebab utama XML korup di PPTX)
+      // Versi 2-garis KHUSUS Service Ratio (Laptop vs Aksesoris) — fungsi TERPISAH dari
+      // addTrendChart di atas (yang dipake banyak slide lain: Kesehatan/Keuangan/SOP), biar
+      // nggak ada resiko ganggu slide lain kalau ada yang salah di sini.
       function addTrendChartDual(s, x, y, w, h, trendArr1, trendArr2, label1, label2, decimals, fallbackArr) {
-        const validPts = trendPeriods
-          .map((p, i) => ({ label: shortMonth(p), v1: trendArr1[i], v2: trendArr2[i] }))
-          .filter((pt) => pt.v1 !== null && pt.v2 !== null && Number.isFinite(Number(pt.v1)) && Number.isFinite(Number(pt.v2)));
-        if (validPts.length < 2) {
+        const pts1 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr1[i] }));
+        const pts2 = trendPeriods.map((p, i) => ({ label: shortMonth(p), value: trendArr2[i] }));
+        const bothValid = pts1.filter((pt, i) => pt.value !== null && pts2[i].value !== null);
+        if (bothValid.length < 2) {
+          // Belum ada 2 bulan data format baru (Laptop/Aksesoris terpisah) — daripada kotak
+          // kosong pas presentasi transisi, tampilin garis TUNGGAL dari data gabungan lama
+          // (kalau ada cukup), dikasih catatan biar jelas ini masih data lama. Otomatis ganti
+          // balik ke 2 garis begitu data baru udah cukup 2 bulan.
           if (fallbackArr) {
             addTrendChart(s, x, y, w, h - 0.22, fallbackArr, decimals);
             s.addText(`Data gabungan (sebelum ${label1}/${label2} dipisah) \u2014 grafik 2 garis muncul otomatis begitu data baru sudah 2 bulan.`, { x, y: y + h - 0.22, w, h: 0.22, fontSize: 7, italic: true, color: "999999", align: "center", valign: "middle" });
@@ -894,15 +880,15 @@ export default function LaporanBulanan({ profile }) {
           s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
           return;
         }
-        const labels = validPts.map((pt) => pt.label);
-        const vals1 = validPts.map((pt) => Number((pt.v1 * 100).toFixed(decimals)));
-        const vals2 = validPts.map((pt) => Number((pt.v2 * 100).toFixed(decimals)));
-        const allVals = [...vals1, ...vals2];
+        const labels = trendPeriods.map((p) => shortMonth(p));
+        const vals1 = trendPeriods.map((p, i) => trendArr1[i] === null ? null : Number((trendArr1[i] * 100).toFixed(decimals)));
+        const vals2 = trendPeriods.map((p, i) => trendArr2[i] === null ? null : Number((trendArr2[i] * 100).toFixed(decimals)));
+        const allVals = [...vals1, ...vals2].filter((v) => v !== null);
         const vMin = Math.min(...allVals), vMax = Math.max(...allVals);
         const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.05 : 3);
         const axisMin = Math.max(0, Math.floor((vMin - pad) * 100) / 100);
-        const axisMax = Math.max(axisMin + 0.1, Math.ceil((vMax + pad) * 100) / 100);
-        const cx = x + 0.05, cy = y + 0.05, cw = Math.max(0.5, w - 0.1), ch = Math.max(0.5, h - 0.1);
+        const axisMax = Math.ceil((vMax + pad) * 100) / 100;
+        const cx = x + 0.05, cy = y + 0.05, cw = w - 0.1, ch = h - 0.1;
         const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
 
         s.addShape(pptx.ShapeType.roundRect, { x, y, w, h, rectRadius: 0.05, fill: { color: "1A1530" } });
@@ -928,11 +914,21 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
+      function addGradientBackground(slide) {
+        const steps = 40;
+        for (let i = 0; i < steps; i++) {
+          const t = i / (steps - 1);
+          const c = lerpColor(PURPLE_DARK, PURPLE_LIGHT, t);
+          slide.addShape(pptx.ShapeType.rect, { x: (13.33 / steps) * i, y: 0, w: 13.33 / steps + 0.02, h: 7.5, fill: { color: c } });
+        }
+      }
+
       // ── 1. Cover ──
       {
         const s = newSlide();
         addGradientBackground(s);
 
+        // Logo pojok kanan atas
         s.addText("KLA", { x: 10.9, y: 0.35, w: 2.1, h: 0.4, align: "right", fontSize: 20, bold: true, color: GOLD, margin: 0 });
         s.addText("COMPUTER", { x: 10.9, y: 0.72, w: 2.1, h: 0.25, align: "right", fontSize: 9, bold: true, color: WHITE, charSpacing: 1, margin: 0 });
 
@@ -953,6 +949,7 @@ export default function LaporanBulanan({ profile }) {
 
         s.addText("Divisi Audit Internal \u2014 PT. KLA Teknologi Indonesia", { x: 0, y: 4.6, w: 13.33, h: 0.4, align: "center", fontSize: 13, color: "CFC7E6", margin: 0 });
 
+        // Nilai perusahaan
         const values0 = [
           { icon: "\u{1F6E1}\u{FE0F}", label: "INTEGRITAS" },
           { icon: "\u{1F50D}", label: "PROFESIONAL" },
@@ -979,11 +976,13 @@ export default function LaporanBulanan({ profile }) {
         addLogo(s, 11.3, 0.32);
 
         function scopeColumn(x, w, icon, title, items) {
+          // Ribbon judul dengan ikon lingkaran nempel di kiri
           s.addShape(pptx.ShapeType.roundRect, { x: x + 0.42, y: 1.42, w: w - 0.42, h: 0.5, rectRadius: 0.08, fill: { color: PURPLE } });
           s.addShape(pptx.ShapeType.ellipse, { x, y: 1.3, w: 0.72, h: 0.72, fill: { color: WHITE }, line: { color: PURPLE, width: 1.75 } });
           s.addText(icon, { x, y: 1.3, w: 0.72, h: 0.72, fontSize: 22, align: "center", valign: "middle", margin: 0 });
           s.addText(title, { x: x + 0.85, y: 1.42, w: w - 0.95, h: 0.5, fontSize: 13.5, bold: true, color: WHITE, valign: "middle", margin: 0 });
 
+          // Card putih berisi list item
           const cardTop = 2.05;
           const itemH = 0.72;
           const cardH = items.length * itemH + 0.3;
@@ -1027,6 +1026,7 @@ export default function LaporanBulanan({ profile }) {
         ], { x: 0.4, y: 0.72, w: 9, h: 0.35, margin: 0 });
         addLogo(s, 11.3, 0.32);
 
+        // ── Kiri: Summary Audit ──
         s.addShape(pptx.ShapeType.ellipse, { x: 0.4, y: 1.45, w: 0.55, h: 0.55, fill: { color: PURPLE } });
         s.addText("\u{1F4CB}", { x: 0.4, y: 1.45, w: 0.55, h: 0.55, fontSize: 16, align: "center", valign: "middle", margin: 0 });
         s.addText("SUMMARY AUDIT", { x: 1.05, y: 1.5, w: 4.5, h: 0.45, fontSize: 16, bold: true, color: PURPLE, margin: 0 });
@@ -1049,9 +1049,11 @@ export default function LaporanBulanan({ profile }) {
           s.addText(c.value, { x: 1.32, y: yy + 0.35, w: 4.3, h: 0.38, fontSize: 16, bold: true, color: c.fg, margin: 0 });
         });
 
-        const belumAdaDataCount = rowsWithSafeMedia.filter((r) => !r.sopCur).length;
-        const tidakVisitSOPCount = rowsWithSafeMedia.filter((r) => r.tidakVisitSOP).length;
-        const cabangBaruSOPCount = rowsWithSafeMedia.filter((r) => r.sopCur && !r.tidakVisitSOP && r.sopCur?.data?.cabang_baru).length;
+        // Keterangan cabang yang DIKECUALIKAN dari "Cabang dengan Data SOP" di atas —
+        // biar kelihatan kemana sisa cabangnya (nggak cuma "hilang" tanpa penjelasan).
+        const belumAdaDataCount = rows.filter((r) => !r.sopCur).length;
+        const tidakVisitSOPCount = rows.filter((r) => r.tidakVisitSOP).length;
+        const cabangBaruSOPCount = rows.filter((r) => r.sopCur && !r.tidakVisitSOP && r.sopCur?.data?.cabang_baru).length;
         const exclNoteParts = [];
         if (cabangBaruSOPCount) exclNoteParts.push(`\u2b50 ${cabangBaruSOPCount} Cabang Baru`);
         if (tidakVisitSOPCount) exclNoteParts.push(`\u{1F6AB} ${tidakVisitSOPCount} Tidak Visit`);
@@ -1064,6 +1066,7 @@ export default function LaporanBulanan({ profile }) {
           );
         }
 
+        // ── Kanan: Temuan Terbanyak ──
         s.addShape(pptx.ShapeType.ellipse, { x: 6.9, y: 1.45, w: 0.55, h: 0.55, fill: { color: PURPLE } });
         s.addText("\u2757", { x: 6.9, y: 1.45, w: 0.55, h: 0.55, fontSize: 16, align: "center", valign: "middle", margin: 0, color: WHITE });
         s.addText("TEMUAN TERBANYAK", { x: 7.55, y: 1.5, w: 5.3, h: 0.45, fontSize: 16, bold: true, color: PURPLE, margin: 0 });
@@ -1085,9 +1088,9 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
-      // ── 4. Kesehatan Stok ──
+      // ── 4. Kesehatan Stok (dipecah jadi 3 slide: tabel Bulan Lalu, tabel Bulan Ini, kartu Ringkasan) ──
       {
-        const kesRowsPrevAll = branches.map((b) => rowsWithSafeMedia.find((r) => r.branch.id === b.id)).filter(Boolean);
+        const kesRowsPrevAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
 
         const kesTh = [
           { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
@@ -1120,8 +1123,8 @@ export default function LaporanBulanan({ profile }) {
             ];
           });
           const validPct = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).map((d) => d.pct);
-          const avgPct = validPct.length ? validPct.reduce((s2, v) => s2 + v, 0) / validPct.length : 0;
-          const totalSkor = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).reduce((s2, d) => s2 + d.skorTotal, 0);
+          const avgPct = validPct.length ? validPct.reduce((s, v) => s + v, 0) / validPct.length : 0;
+          const totalSkor = kesRowsPrevAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit).reduce((s, d) => s + d.skorTotal, 0);
           body.push([
             { text: "TOTAL / RATA-RATA", options: { colspan: 4, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: String(totalSkor), options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
@@ -1142,6 +1145,7 @@ export default function LaporanBulanan({ profile }) {
         kesTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kesPrevDetail");
         kesTableSlide("BULAN INI", periodeLabel(period), "kesCurDetail");
 
+        // ── Slide kartu ringkasan ──
         const s = newSlide();
         addGradientHeader(s, 0.85);
         s.addText("KESEHATAN STOK CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
@@ -1155,7 +1159,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4C8}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(kesPrevAvg !== null ? `${Math.round(kesPrevAvg * 100)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "DCD5F0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (kesPrevAvg || 0))), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35 * Math.min(1, (kesPrevAvg || 0)), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
         s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
@@ -1163,7 +1167,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4C8}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(kesNow !== null ? `${Math.round(kesNow * 100)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "F0DFC0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (kesNow || 0))), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35 * Math.min(1, (kesNow || 0)), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
 
         const trendUp = kesPrevAvg !== null && kesNow !== null && kesNow >= kesPrevAvg;
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
@@ -1175,7 +1179,7 @@ export default function LaporanBulanan({ profile }) {
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
-        const kesBermasalahBranches = rowsWithSafeMedia.filter((r) => r.kesPct !== null && r.kesPct < 0.7).map((r) => r.branch.name);
+        const kesBermasalahBranches = rows.filter((r) => r.kesPct !== null && r.kesPct < 0.7).map((r) => r.branch.name);
         const ringkasanLines = [
           ...(kesPrevAvg !== null && kesNow !== null
             ? boldBullet(`${Math.round(kesPrevAvg * 100)}% \u2192 ${Math.round(kesNow * 100)}%`, ` \u2014 ${trendUp ? "membaik" : "menurun"}`, trendUp ? GREEN : RED)
@@ -1213,7 +1217,7 @@ export default function LaporanBulanan({ profile }) {
           { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali", r: "\u226585%", d: "Kondisi sangat baik" },
           { c: "2f9e9e", icon: "\u{1F514}", l: "Terpantau", r: "70-84%", d: "Temuan ringan, masih toleran" },
           { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: "50-69%", d: "Perlu tindakan korektif" },
-          { c: RED, icon: "\u26A0\u{FE0F}", l: "Perlu Perhatian", r: "<50%", d: "Risiko tinggi, tindak lanjut" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Perlu Perhatian", r: "<50%", d: "Risiko tinggi, tindak lanjut" },
         ];
         legendItems.forEach((it, i) => {
           const yy = 1.85 + i * 1.15;
@@ -1226,7 +1230,11 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── 4b. Daftar Selisih Barang ──
+      // ── 4b. Daftar Selisih Barang (dari Stock Opname di Berita Acara) ──
+      // Slide ringkasan per cabang + slide detail per cabang (Nama Barang Tetap, Nama Barang Hilang,
+      // Kategori, Selisih, Harga, Nilai, Keterangan). Cuma muncul kalau bulan ini ada baris berstatus "Selisih".
+      // Nilai = Jumlah × Harga satuan (Jumlah kosong dianggap 1). DENDA SENGAJA tidak dicatat
+      // di sini (keputusan user). Semua audit non-"Tidak Visit" di bulan itu digabung per cabang.
       {
         const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
         const rpS = (n) => `Rp${Math.round(n).toLocaleString("id-ID")}`;
@@ -1238,11 +1246,12 @@ export default function LaporanBulanan({ profile }) {
             .forEach((e) => {
               const baris = [...(Array.isArray(e.stock_opname_kat1) ? e.stock_opname_kat1 : []), ...(Array.isArray(e.stock_opname_kat2) ? e.stock_opname_kat2 : [])];
               baris.filter((r) => r && r.status === "Selisih").forEach((r) => {
+                // 1 baris Selisih bisa memuat banyak barang (r.barang); baris lama = 1 barang dari field baris itu sendiri
                 const adaBarang = Array.isArray(r.barang) && r.barang.length;
                 const daftar = adaBarang ? r.barang : [{ nama: "", kategori: r.kategori, merek: r.merek, qty: r.qty, harga: r.harga }];
                 daftar.forEach((bg, bi) => {
                   const kosongSemua = !(String(bg.nama || "").trim() || String(bg.kategori || "").trim() || toNum(bg.harga) || !(bg.qty === "" || bg.qty == null));
-                  if (daftar.length > 1 && kosongSemua) return;
+                  if (daftar.length > 1 && kosongSemua) return; // barang tambahan yang belum diisi dilewati
                   const qtyKosong = bg.qty === "" || bg.qty == null;
                   const qty = qtyKosong ? 1 : toNum(bg.qty);
                   const harga = toNum(bg.harga);
@@ -1256,7 +1265,7 @@ export default function LaporanBulanan({ profile }) {
         if (selisihList.length) {
           const th = (t, align) => ({ text: t, options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 12.5, align: align || "center" } });
           const tot = (t, extra) => ({ text: t, options: Object.assign({ fontSize: 12.5, bold: true, fill: { color: PURPLE }, color: WHITE }, extra || {}) });
-          const grandTotal = selisihList.reduce((s2, x) => s2 + Math.round(x.total), 0);
+          const grandTotal = selisihList.reduce((s2, x) => s2 + Math.round(x.total), 0); // dari angka per cabang yang sudah dibulatkan, biar jumlah di tabel cocok
           const grandItems = selisihList.reduce((s2, x) => s2 + x.items.length, 0);
           const tblBorder = { type: "solid", color: "E5E5E5", pt: 0.5 };
 
@@ -1269,6 +1278,7 @@ export default function LaporanBulanan({ profile }) {
             return s;
           }
 
+          // Slide ringkasan per cabang + total keseluruhan
           {
             const s = selisihSlideBase(`${periodeLabel(period)} \u2014 Ringkasan per Cabang`);
             const body = selisihList.map((x, i) => [
@@ -1285,9 +1295,12 @@ export default function LaporanBulanan({ profile }) {
             s.addTable([[th("No"), th("Cabang", "left"), th("Jumlah Barang"), th("Nilai Selisih")]].concat(body), { x: 0.35, y: 1.15, w: 12.6, colW: [0.7, 5.5, 3.0, 3.4], border: tblBorder, autoPage: false, margin: [4, 6, 4, 6] });
           }
 
+          // Slide detail per cabang. Halaman dibagi berdasarkan PERKIRAAN TINGGI baris (dari
+          // panjang teks), bukan jumlah baris tetap — supaya tabel nggak tumpah keluar slide
+          // walau Keterangan-nya panjang. Angka cpl sengaja dikecilkan biar perkiraannya aman.
           const estLines = (txt, cpl) => Math.max(1, Math.ceil(String(txt || "").length / cpl));
           const rowH = (it) => Math.max(estLines(it.namaTetap, 14), estLines(it.namaHilang, 25), estLines(it.kategori, 11), estLines(it.keterangan, 40)) * 0.2 + 0.14;
-          const MAX_H = 5.0;
+          const MAX_H = 5.0; // tinggi maksimal baris data per slide (di luar header & baris total)
           selisihList.forEach((x) => {
             const halaman = [];
             let cur = [], h = 0;
@@ -1327,9 +1340,9 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
-      // ── 5. Service Ratio ──
+      // ── 5. Service Ratio (dipecah jadi 3 slide) ──
       {
-        const svcRowsAll = branches.map((b) => rowsWithSafeMedia.find((r) => r.branch.id === b.id)).filter(Boolean);
+        const svcRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
 
         const svcTh = [
           { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
@@ -1349,6 +1362,8 @@ export default function LaporanBulanan({ profile }) {
               ];
             }
             if (d.isLegacy) {
+              // Data lama (sebelum dipisah Laptop/Aksesoris) — tampilin apa adanya, jangan
+              // direkonstruksi jadi 2 angka yang sebenernya nggak ada.
               const infoLegacy = serviceStatusInfo(d.ratio);
               return [
                 { text: String(i + 1), options: { fontSize: 10, align: "center", bold: true, fill: { color: PURPLE }, color: WHITE } },
@@ -1359,7 +1374,9 @@ export default function LaporanBulanan({ profile }) {
             }
             const infoLaptop = laptopStatusInfo(d.ratioLaptop);
             const infoAksesoris = serviceStatusInfo(d.ratioAksesoris);
-            const worstInfo = infoLaptop.lbl === "Perlu Perhatian" || infoAksesoris.lbl === "Perlu Perhatian" ? (infoAksesoris.lbl === "Perlu Perhatian" ? infoAksesoris : infoLaptop)
+            // Status gabungan = yang TERBURUK dari dua-duanya (bukan rata-rata) — biar nggak ada
+            // kategori yang "ketutupan" sama kategori lain yang lebih bagus.
+            const worstInfo = infoLaptop.lbl === "Perlu Perhatian" || infoAksesoris.lbl === "Perlu Perhatian" ? infoAksesoris.lbl === "Perlu Perhatian" ? infoAksesoris : infoLaptop
               : infoLaptop.lbl === "Monitoring" || infoAksesoris.lbl === "Monitoring" ? (infoLaptop.lbl === "Monitoring" ? infoLaptop : infoAksesoris)
               : infoLaptop;
             return [
@@ -1373,6 +1390,9 @@ export default function LaporanBulanan({ profile }) {
           const valid = svcRowsAll.map((r) => r[detailKey]).filter((d) => d && d.hasData && !d.tidakVisit && !d.isLegacy);
           const avgLaptop = valid.length ? valid.reduce((s2, d) => s2 + d.ratioLaptop, 0) / valid.length : null;
           const avgAksesoris = valid.length ? valid.reduce((s2, d) => s2 + d.ratioAksesoris, 0) / valid.length : null;
+          // Kalau nggak ada data format baru sama sekali bulan ini (semua masih "Data lama"),
+          // rata-ratanya harus keliatan "belum ada data" — bukan "0.00%" (itu keliatan kayak
+          // beneran sempurna 0%, padahal maksudnya emang belum ada yang bisa dirata-ratain).
           body.push([
             { text: "RATA-RATA", options: { colspan: 2, fontSize: 10.5, bold: true, fill: { color: PURPLE }, color: WHITE } },
             { text: avgLaptop === null ? "\u2014" : `${(avgLaptop * 100).toFixed(2)}%`, options: { fontSize: 10.5, bold: true, align: "center", fill: { color: PURPLE }, color: WHITE } },
@@ -1394,6 +1414,7 @@ export default function LaporanBulanan({ profile }) {
         svcTableSlide("BULAN LALU", periodeLabel(prevPeriod), "svcPrevDetail");
         svcTableSlide("BULAN INI", periodeLabel(period), "svcCurDetail");
 
+        // ── Slide kartu ringkasan ──
         const s = newSlide();
         addGradientHeader(s, 0.85);
         s.addText("SERVICE RATIO CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
@@ -1407,7 +1428,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4C9}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(svcPrevAvg !== null ? `${(svcPrevAvg * 100).toFixed(2)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "DCD5F0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (svcPrevAvg || 0) / 0.005)), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35 * Math.min(1, (svcPrevAvg || 0) / 0.005), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
         s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
@@ -1415,8 +1436,9 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4C9}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(svcNow !== null ? `${(svcNow * 100).toFixed(2)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "F0DFC0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (svcNow || 0) / 0.005)), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35 * Math.min(1, (svcNow || 0) / 0.005), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
 
+        // Buat Service Ratio, makin KECIL makin bagus — kebalik dari Kesehatan Stok.
         const svcTrendGood = svcPrevAvg !== null && svcNow !== null && svcNow <= svcPrevAvg;
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("TREN 6 BULAN TERAKHIR", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
@@ -1427,7 +1449,7 @@ export default function LaporanBulanan({ profile }) {
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
-        const svcBermasalahBranches = rowsWithSafeMedia.filter((r) => {
+        const svcBermasalahBranches = rows.filter((r) => {
           const d = r.svcCurDetail;
           if (!d || !d.hasData || d.tidakVisit) return false;
           if (d.isLegacy) return serviceStatusInfo(d.ratio || 0).lbl === "Perlu Perhatian";
@@ -1445,7 +1467,7 @@ export default function LaporanBulanan({ profile }) {
 
         const svcValid = svcTrend.map((v, i) => ({ v, p: trendPeriods[i] })).filter((o) => o.v !== null);
         if (svcValid.length) {
-          const lowO = svcValid.reduce((a, b) => (b.v < a.v ? b : a));
+          const lowO = svcValid.reduce((a, b) => (b.v < a.v ? b : a)); // makin kecil makin bagus
           const highO = svcValid.reduce((a, b) => (b.v > a.v ? b : a));
           const delta = ((svcValid[svcValid.length - 1].v - svcValid[0].v) * 100);
           const stats = [
@@ -1469,7 +1491,7 @@ export default function LaporanBulanan({ profile }) {
         const svcLegendItems = [
           { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali", r: "Laptop \u22641% \u00b7 Aksesoris \u22640,22%", d: "Rasio service sehat" },
           { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: "Laptop 1-2% \u00b7 Aksesoris 0,22-0,33%", d: "Perlu dipantau berkala" },
-          { c: RED, icon: "\u26A0\u{FE0F}", l: "Perlu Perhatian", r: "Laptop >2% \u00b7 Aksesoris >0,33%", d: "Perlu tindak lanjut" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Perlu Perhatian", r: "Laptop >2% \u00b7 Aksesoris >0,33%", d: "Perlu tindak lanjut" },
         ];
         svcLegendItems.forEach((it, i) => {
           const yy = 1.85 + i * 1.15;
@@ -1482,10 +1504,10 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── 6. Audit Keuangan ──
+      // ── 6. Audit Keuangan (dipecah jadi 3 slide) ──
       {
         const keuColorMap = { good: "#1a9e6e", warn: "#b07212", bad: "#a32020" };
-        const keuRowsAll = branches.map((b) => rowsWithSafeMedia.find((r) => r.branch.id === b.id)).filter(Boolean);
+        const keuRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
 
         const keuTh = [
           { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
@@ -1536,7 +1558,7 @@ export default function LaporanBulanan({ profile }) {
         function keuTableSlide(labelBulan, periodLbl, detailKey) {
           const s = newSlide();
           addGradientHeader(s, 0.85);
-          s.addText("AUDIT KEUANGAN CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText("AUDIT KAS KECIL CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
           s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
@@ -1544,9 +1566,10 @@ export default function LaporanBulanan({ profile }) {
         keuTableSlide("BULAN LALU", periodeLabel(prevPeriod), "keuPrevDetail");
         keuTableSlide("BULAN INI", periodeLabel(period), "keuCurDetail");
 
+        // ── Slide kartu ringkasan ──
         const s = newSlide();
         addGradientHeader(s, 0.85);
-        s.addText("AUDIT KEUANGAN CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText("AUDIT KAS KECIL CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
         s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
         addLogo(s, 11.3, 0.18);
 
@@ -1557,7 +1580,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4B0}", { x: cardX + 2.15, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(keuPrevAvg !== null ? `${Math.round(keuPrevAvg * 100)}%` : "\u2014", { x: cardX + 0.2, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "DCD5F0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (keuPrevAvg || 0))), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.28, w: 2.35 * Math.min(1, (keuPrevAvg || 0)), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 2.95, y: 1.15, w: 2.75, h: 1.4, rectRadius: 0.08, fill: { color: "FDF3E6" }, line: { color: "F5E4C8", width: 0.75 } });
         s.addText(`RATA-RATA\n${periodeLabel(period).toUpperCase()}`, { x: cardX + 3.15, y: 1.24, w: 1.9, h: 0.5, fontSize: 9.5, bold: true, color: "b0966a", margin: 0 });
@@ -1565,7 +1588,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4B0}", { x: cardX + 5.1, y: 1.24, w: 0.42, h: 0.42, fontSize: 15, align: "center", valign: "middle", margin: 0 });
         s.addText(keuNowAvg !== null ? `${Math.round(keuNowAvg * 100)}%` : "\u2014", { x: cardX + 3.15, y: 1.62, w: 2.35, h: 0.55, fontSize: 30, bold: true, color: PURPLE, margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35, h: 0.08, rectRadius: 0.04, fill: { color: "F0DFC0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (keuNowAvg || 0))), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: 2.35 * Math.min(1, (keuNowAvg || 0)), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("TREN POSISI KAS 6 BULAN", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
@@ -1574,7 +1597,7 @@ export default function LaporanBulanan({ profile }) {
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
-        const keuNegRows = rowsWithSafeMedia.filter((r) => r.sisa !== null && r.sisa < 0).map((r) => r.branch.name);
+        const keuNegRows = rows.filter((r) => r.sisa !== null && r.sisa < 0).map((r) => r.branch.name);
         const keuRingkasanLines = [
           ...boldBullet(`Rp${totalKasKeluar.toLocaleString("id-ID")}`, " total pengeluaran kas kecil bulan ini"),
           ...(keuNegRows.length
@@ -1609,7 +1632,7 @@ export default function LaporanBulanan({ profile }) {
         const keuLegendItems = [
           { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali / Efisien", r: `\u2264${keuSettings.efisien}%`, d: "Posisi kas aman" },
           { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: `${keuSettings.efisien}-${keuSettings.monitoring}%`, d: "Perlu dipantau" },
-          { c: RED, icon: "\u26A0\u{FE0F}", l: "Tindak Lanjut / Pengecekan", r: `>${keuSettings.monitoring}%`, d: "Perlu tindak lanjut" },
+          { c: RED, icon: "\u26A0\uFE0F", l: "Tindak Lanjut / Pengecekan", r: `>${keuSettings.monitoring}%`, d: "Perlu tindak lanjut" },
         ];
         keuLegendItems.forEach((it, i) => {
           const yy = 1.85 + i * 1.15;
@@ -1622,9 +1645,9 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── 7. Kepatuhan SOP ──
+      // ── 7. Kepatuhan SOP (dipecah jadi 3 slide) ──
       {
-        const kepRowsAll = branches.map((b) => rowsWithSafeMedia.find((r) => r.branch.id === b.id)).filter(Boolean);
+        const kepRowsAll = branches.map((b) => rows.find((r) => r.branch.id === b.id)).filter(Boolean);
 
         const kepTh = [
           { text: "No", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
@@ -1683,6 +1706,7 @@ export default function LaporanBulanan({ profile }) {
         kepTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kepPrevDetail");
         kepTableSlide("BULAN INI", periodeLabel(period), "kepCurDetail");
 
+        // ── Slide kartu ringkasan ──
         const s = newSlide();
         addGradientHeader(s, 0.85);
         s.addText("KEPATUHAN SOP CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
@@ -1697,7 +1721,7 @@ export default function LaporanBulanan({ profile }) {
         s.addText("\u{1F4CB}", { x: cardX + 4.6, y: 1.32, w: 0.55, h: 0.55, fontSize: 20, align: "center", valign: "middle", margin: 0 });
         s.addText(`${totalTemuanKepatuhan} Temuan`, { x: cardX + 3.3, y: 1.95, w: 1.85, h: 0.35, fontSize: 11.5, bold: true, color: RED, align: "right", margin: 0 });
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.35, w: 5.3, h: 0.08, rectRadius: 0.04, fill: { color: "DCD5F0" } });
-        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.35, w: Math.max(0.01, 5.3 * Math.min(1, (kepatuhanAvg || 0))), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
+        s.addShape(pptx.ShapeType.roundRect, { x: cardX + 0.2, y: 2.35, w: 5.3 * Math.min(1, (kepatuhanAvg || 0)), h: 0.08, rectRadius: 0.04, fill: { color: PURPLE } });
 
         const kepTrendUp = kepatuhanTrend[4] !== null && kepatuhanTrend[5] !== null && kepatuhanTrend[5] >= kepatuhanTrend[4];
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
@@ -1709,7 +1733,7 @@ export default function LaporanBulanan({ profile }) {
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 5.0, w: cardW, h: 2.15, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("RINGKASAN", { x: cardX + 0.2, y: 5.13, w: 4, h: 0.32, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
-        const kepBermasalahBranches = rowsWithSafeMedia.filter((r) => r.kepatuhan !== null && r.kepatuhan < 0.7).map((r) => r.branch.name);
+        const kepBermasalahBranches = rows.filter((r) => r.kepatuhan !== null && r.kepatuhan < 0.7).map((r) => r.branch.name);
         const kepRingkasanLines = [
           ...boldBullet(kepatuhanAvg !== null ? `${Math.round(kepatuhanAvg * 100)}%` : "\u2014", ` skor kepatuhan company-wide, ${totalTemuanKepatuhan} temuan`),
           ...(kepBermasalahBranches.length
@@ -1745,7 +1769,7 @@ export default function LaporanBulanan({ profile }) {
           { c: "1a9e6e", icon: "\u{1F31F}", l: "Sangat Baik", r: "\u226590%", d: "Kepatuhan sangat baik" },
           { c: "2f9e46", icon: "\u2705", l: "Baik", r: "80-89%", d: "Kepatuhan baik" },
           { c: "b07212", icon: "\u{1F50D}", l: "Cukup", r: "70-79%", d: "Perlu ditingkatkan" },
-          { c: "a32020", icon: "\u26A0\u{FE0F}", l: "Perlu Perbaikan", r: "<70%", d: "Risiko tinggi" },
+          { c: "a32020", icon: "\u26A0\uFE0F", l: "Perlu Perbaikan", r: "<70%", d: "Risiko tinggi" },
         ];
         kepLegendItems.forEach((it, i) => {
           const yy = 1.85 + i * 1.15;
@@ -1758,9 +1782,12 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── 7b. Temuan Berulang per cabang ──
+      // ── 7b. Temuan Berulang per cabang (permintaan atasan) ──
+      // Temuan bulan ini dibandingkan dengan temuan di audit TERAKHIR sebelumnya (bulan yang nggak
+      // diaudit dilewati). Temuan yang masih ada = berulang = cabang belum ada perubahan.
+      // Slide ringkasan semua cabang + slide detail HANYA untuk cabang yang punya temuan berulang.
       {
-        const analisis = rowsWithSafeMedia
+        const analisis = rows
           .filter((r) => auditValid(r.sopCur) || auditValid(r.invCur))
           .map((r) => ({
             branch: r.branch,
@@ -1779,6 +1806,7 @@ export default function LaporanBulanan({ profile }) {
             return s;
           }
 
+          // Slide ringkasan semua cabang
           {
             const s = berulangSlideBase(`${periodeLabel(period)} \u2014 Ringkasan per Cabang`);
             const num = (n, color) => ({ text: String(n), options: { fontSize: 12, align: "center", bold: n > 0, color: n > 0 ? color : GREY } });
@@ -1798,6 +1826,7 @@ export default function LaporanBulanan({ profile }) {
               { x: 0.35, y: 6.75, w: 10.8, h: 0.5, fontSize: 10, color: GREY, margin: 0, valign: "top" });
           }
 
+          // Slide detail: cuma cabang yang punya temuan berulang
           const estLines = (txt, cpl) => Math.max(1, Math.ceil(String(txt || "").length / cpl));
           const rowH = (r) => Math.max(estLines(r.text, 48), estLines(r.cat, 13), estLines(r.note, 38)) * 0.2 + 0.14;
           const MAX_H = 4.5;
@@ -1839,18 +1868,24 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
-      // ── 8..N. Temuan per cabang ──
-      const branchesWithFindings = rowsWithSafeMedia
+      // ── 8..N. Temuan per cabang (cuma yang ada temuan) ──
+      // Temuan tanpa dokumentasi foto di-skip dari slide ini, biar nggak numpuk jadi banyak
+      // slide buat temuan yang nggak ada bukti visualnya. Detail teksnya tetap ada di
+      // laporan lain (kartu Ringkasan tiap modul), cuma nggak dapet slide sendiri di sini.
+      const branchesWithFindings = rows
         .map((r) => ({ ...r, findings: r.findings.filter((f) => f.media && f.media.length > 0) }))
         .filter((r) => r.findings.length > 0);
       branchesWithFindings.forEach((r) => {
+        // Temuan dengan foto banyak (>=3) dapet slide sendiri, grid foto lebih gede & jelas
+        // dibaca — sisanya (1-2 foto) tetep gabung 3-temuan-per-slide kayak biasa.
         const bigFindings = r.findings.filter((f) => f.media.length >= 3);
         const findingsAll = r.findings.filter((f) => f.media.length < 3);
         const chunks = [];
         for (let i = 0; i < findingsAll.length; i += 3) chunks.push(findingsAll.slice(i, i + 3));
         if (!chunks.length && bigFindings.length === 0) chunks.push([]);
 
-        bigFindings.forEach((f) => {
+        // ── Slide temuan foto banyak (1 temuan = 1 slide, grid 3x2 sedang) ──
+        bigFindings.forEach((f, fi) => {
           const s = newSlide();
           addGradientHeader(s, 1.15);
           s.addText(`${r.branch.name.toUpperCase()} \u2014 TEMUAN AUDIT`, { x: 0.4, y: 0.15, w: 8.5, h: 0.45, fontSize: 20, bold: true, color: WHITE, margin: 0 });
@@ -1863,22 +1898,26 @@ export default function LaporanBulanan({ profile }) {
           s.addShape(pptx.ShapeType.rect, { x: 11.05, y: 0.28, w: 0.014, h: 0.44, fill: { color: "6b5f96" } });
           addLogo(s, 11.3, 0.18);
 
+          // Judul temuan
           s.addShape(pptx.ShapeType.roundRect, { x: 0.5, y: 1.35, w: 0.46, h: 0.46, rectRadius: 0.08, fill: { color: PURPLE } });
           s.addText("\u2605", { x: 0.5, y: 1.35, w: 0.46, h: 0.46, fontSize: 16, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
           s.addText(f.text.toUpperCase(), { x: 1.08, y: 1.35, w: 11, h: 0.5, fontSize: 15, bold: true, color: PURPLE, valign: "middle", margin: 0 });
 
+          // Deskripsi
           s.addText([
             { text: "\u{1F4CB}  Deskripsi: ", options: { fontSize: 11.5, bold: true, color: PURPLE } },
             { text: f.note || "Tidak ada catatan tambahan dari auditor.", options: { fontSize: 11.5, color: "444444" } },
           ], { x: 0.5, y: 1.95, w: 12.3, h: 0.5, valign: "top", margin: 0 });
 
+          // Grid foto — 3 kolom x 2 baris, sedang (bukan edge-to-edge), maks 6 kebuka
+          // langsung; sisanya (kalau >6) numpuk "+N" di sel terakhir.
           const shown = f.media.slice(0, 6);
           const extra = f.media.length - shown.length;
           const gridTop = 2.65, gridLeft = 1.4, gridW = 10.53, gridH = 4.25;
           const cols = 3, rowsN = shown.length > 3 ? 2 : 1, gap = 0.18;
           const cellW = (gridW - gap * (cols - 1)) / cols;
-          const cellH = (rowsN === 1 ? gridH * 0.62 : gridH - gap) / rowsN;
-          const gridTopAdj = rowsN === 1 ? gridTop + (gridH - cellH) / 2 : gridTop;
+          const cellH = (rowsN === 1 ? gridH * 0.62 : gridH - gap) / rowsN; // 1 baris: nggak usah setinggi 2 baris, biar foto nggak keregang
+          const gridTopAdj = rowsN === 1 ? gridTop + (gridH - cellH) / 2 : gridTop; // 1 baris: ditengahin vertikal
           shown.forEach((media, mi) => {
             const col = mi % cols, row = Math.floor(mi / cols);
             const cx = gridLeft + col * (cellW + gap);
@@ -1887,6 +1926,7 @@ export default function LaporanBulanan({ profile }) {
             if (media.type === "video") {
               s.addText("\u25B6 Klik buat nonton", { x: cx, y: cy, w: cellW, h: cellH, align: "center", valign: "middle", fontSize: 12, color: PURPLE, hyperlink: { url: media.url } });
             } else {
+              // "contain" — foto ditampilin utuh (nggak dipotong), sisa ruang kosong di kotak dibiarin aja.
               try { s.addImage({ path: media.url, x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } }); } catch (e) { /* skip broken image */ }
             }
             if (mi === shown.length - 1 && extra > 0) {
@@ -1914,6 +1954,7 @@ export default function LaporanBulanan({ profile }) {
             s.addText("Tidak ada temuan pada periode ini.", { x: 0.5, y: 2.5, w: 12.3, h: 0.6, fontSize: 14, color: GREY, align: "center" });
           } else {
             const gap = 0.3;
+            // Lebar kartu tetap kayak tata letak 3 kolom, biar 1-2 foto nggak dipaksa melebar jadi landscape.
             const colW = (12.33 - gap * 2) / 3;
             const rowW = chunk.length * colW + (chunk.length - 1) * gap;
             const rowStartX = 0.5 + (12.33 - rowW) / 2;
@@ -1921,10 +1962,15 @@ export default function LaporanBulanan({ profile }) {
               const x = rowStartX + ci * (colW + gap);
               const cardTop = 1.35;
 
+              // Nomor urut + judul temuan
               s.addShape(pptx.ShapeType.roundRect, { x, y: cardTop, w: 0.46, h: 0.46, rectRadius: 0.08, fill: { color: PURPLE } });
               s.addText(String(pageIdx * 3 + ci + 1).padStart(2, "0"), { x, y: cardTop, w: 0.46, h: 0.46, fontSize: 14, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
               s.addText(f.text.toUpperCase(), { x: x + 0.58, y: cardTop, w: colW - 0.58, h: 0.55, fontSize: 11.5, bold: true, color: PURPLE, valign: "middle", margin: 0 });
 
+              // Foto / video — sampe 4 ditampilin (grid kalau lebih dari 1), sisanya (kalau
+              // ada) ditandain "+N lainnya" di foto terakhir. Foto tunggal tetep pakai
+              // "contain" biar rasio aslinya kejaga; grid multi-foto pakai "cover" (dipotong
+              // rapi) biar nggak ada spasi kosong ganjil di tiap kotak kecil.
               const mediaList = (f.media || []).slice(0, 4);
               const hasMedia = mediaList.length > 0;
               const extraCount = (f.media?.length || 0) - mediaList.length;
@@ -1940,6 +1986,7 @@ export default function LaporanBulanan({ profile }) {
                     try { s.addImage({ path: media.url, x, y: mediaY, w: colW, h: mediaH, sizing: { type: "contain", w: colW, h: mediaH } }); } catch (e) { /* skip broken image */ }
                   }
                 } else {
+                  // Grid: 2 foto = 2 kolom x 1 baris; 3-4 foto = 2 kolom x 2 baris.
                   const cols = 2;
                   const rowsN = mediaList.length > 2 ? 2 : 1;
                   const cellGap = 0.03;
@@ -1955,6 +2002,7 @@ export default function LaporanBulanan({ profile }) {
                     } else {
                       try { s.addImage({ path: media.url, x: cx, y: cy, w: cellW, h: cellH, sizing: { type: "contain", w: cellW, h: cellH } }); } catch (e) { /* skip broken image */ }
                     }
+                    // Badge "+N lainnya" di foto terakhir kalau masih ada sisa yang nggak muat.
                     if (mi === mediaList.length - 1 && extraCount > 0) {
                       s.addShape(pptx.ShapeType.rect, { x: cx, y: cy, w: cellW, h: cellH, fill: { color: "000000", transparency: 45 } });
                       s.addText(`+${extraCount}`, { x: cx, y: cy, w: cellW, h: cellH, align: "center", valign: "middle", fontSize: 15, bold: true, color: WHITE, margin: 0 });
@@ -1962,6 +2010,8 @@ export default function LaporanBulanan({ profile }) {
                   });
                 }
               } else {
+                // Nggak ada foto — nggak usah kasih kotak kosong gede yang buang tempat,
+                // cukup 1 baris kecil, sisanya dialihin ke Deskripsi biar lebih kebaca.
                 s.addText([
                   { text: "\u{1F4F7}  ", options: { fontSize: 11 } },
                   { text: "Tidak ada dokumentasi foto", options: { fontSize: 10, italic: true, color: "999999" } },
@@ -1969,6 +2019,7 @@ export default function LaporanBulanan({ profile }) {
                 s.addShape(pptx.ShapeType.rect, { x, y: mediaY + mediaH, w: colW, h: 0.014, fill: { color: "E5E0F0" } });
               }
 
+              // Deskripsi (catatan auditor buat temuan ini) — dapet lebih banyak ruang kalau nggak ada foto.
               const descY = mediaY + mediaH + 0.12;
               const descH = hasMedia ? 0.7 : 2.6;
               s.addText("\u{1F4CB}  Deskripsi", { x, y: descY, w: colW, h: 0.28, fontSize: hasMedia ? 10.5 : 12, bold: true, color: PURPLE, margin: 0 });
@@ -2017,7 +2068,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText(r.branch.name, { x: x0 + 0.52, y, w: colW * 0.42, h: rowH - 0.05, fontSize: 10, bold: true, color: PURPLE, valign: "middle", margin: 0 });
           if (hasData) {
             s.addShape(pptx.ShapeType.roundRect, { x: x0 + colW * 0.5, y: y + 0.11, w: colW * 0.3, h: 0.14, rectRadius: 0.04, fill: { color: "E5E1EF" } });
-            s.addShape(pptx.ShapeType.roundRect, { x: x0 + colW * 0.5, y: y + 0.11, w: Math.max(0.01, colW * 0.3 * Math.min(1, r.sopScore / 100)), h: 0.14, rectRadius: 0.04, fill: { color: PURPLE } });
+            s.addShape(pptx.ShapeType.roundRect, { x: x0 + colW * 0.5, y: y + 0.11, w: colW * 0.3 * Math.min(1, r.sopScore / 100), h: 0.14, rectRadius: 0.04, fill: { color: PURPLE } });
             s.addText(`${r.sopScore}%`, { x: x0 + colW * 0.82, y, w: colW * 0.18, h: rowH - 0.05, fontSize: 10, bold: true, color: info.color, align: "right", valign: "middle", margin: 0 });
           } else {
             s.addText("Belum ada data", { x: x0 + colW * 0.5, y, w: colW * 0.5, h: rowH - 0.05, fontSize: 8.5, italic: true, color: "999999", valign: "middle", margin: 0 });
@@ -2025,6 +2076,7 @@ export default function LaporanBulanan({ profile }) {
         });
         if (!fullList.length) s.addText("Belum ada cabang yang diaudit periode ini.", { x: 0.6, y: 1.7, w: 12, h: 0.6, fontSize: 14, color: GREY });
 
+        // ── Bar bawah ──
         const barBotY = 6.55;
         s.addShape(pptx.ShapeType.roundRect, { x: 0.5, y: barBotY, w: 12.33, h: 0.72, rectRadius: 0.08, fill: { color: PURPLE_DARK } });
         s.addText("\u{1F4C8}", { x: 0.7, y: barBotY, w: 0.5, h: 0.72, fontSize: 18, align: "center", valign: "middle", margin: 0 });
@@ -2046,7 +2098,7 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── KPI Audit Internal ──
+      // ── KPI Audit Internal (1 slide per auditor, pakai rumus resmi kpiConfig.js) ──
       {
         const kpiData = (kpiRes.data || []).map((k) => {
           const prof = (profRes.data || []).find((p) => p.id === k.auditor_id);
@@ -2082,6 +2134,7 @@ export default function LaporanBulanan({ profile }) {
             { text: "Hasil", options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 11, align: "center" } },
           ];
           const fmtTarget = (item) => item.targetIsPercent ? `${Math.round(item.target * 100)}%` : String(item.target);
+          // "crossref" (Temuan Berulang) target-nya persen, tapi realisasinya angka mentah (jumlah kejadian) — bukan fraksi.
           const fmtReal = (item, real) => (item.targetIsPercent && item.type !== "crossref") ? `${Math.round(real * 100)}%` : String(real);
           const body = kpiItemsFor(period).map((item, i) => {
             const r = results[item.key];
@@ -2126,7 +2179,7 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
-      // ── Kesimpulan & Rekomendasi Audit ──
+      // ── Kesimpulan & Rekomendasi Audit (digabung jadi 1 slide) ──
       {
         const s = newSlide();
         addGradientHeader(s, 1.15);
@@ -2145,6 +2198,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText(title, { x: x + 0.76, y: 1.32, w: w - 0.85, h: 0.44, fontSize: 12.5, bold: true, color: WHITE, valign: "middle", margin: 0 });
         }
 
+        // ── Kiri: Kesimpulan Audit ──
         const lx = 0.3, lw = 6.25;
         ribbon(lx, lw, "\u{1F4CB}", "KESIMPULAN AUDIT");
         s.addShape(pptx.ShapeType.roundRect, { x: lx, y: 1.95, w: lw, h: 4.85, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "EDE9F7", width: 1 } });
@@ -2187,12 +2241,13 @@ export default function LaporanBulanan({ profile }) {
           s.addText(label, { x: xx + 0.03, y: 6.32, w: dominanW - 0.06, h: 0.42, fontSize: 8.3, bold: true, color: "333333", align: "center", margin: 0 });
         });
 
+        // ── Kanan: Rekomendasi ──
         const rx = 6.78, rw = 6.0;
         ribbon(rx, rw, "\u{1F3AF}", "REKOMENDASI");
         s.addShape(pptx.ShapeType.roundRect, { x: rx, y: 1.95, w: rw, h: 4.85, rectRadius: 0.08, fill: { color: "FBFAFF" }, line: { color: "EDE9F7", width: 1 } });
 
-        const stokBermasalah = rowsWithSafeMedia.filter((r) => r.kesPct !== null && r.kesPct < 0.7).map((r) => r.branch.name);
-        const keuBermasalah = rowsWithSafeMedia.filter((r) => r.sisa !== null && r.sisa < 0).map((r) => r.branch.name);
+        const stokBermasalah = rows.filter((r) => r.kesPct !== null && r.kesPct < 0.7).map((r) => r.branch.name);
+        const keuBermasalah = rows.filter((r) => r.sisa !== null && r.sisa < 0).map((r) => r.branch.name);
 
         const rekBlocks = [
           {
@@ -2208,7 +2263,7 @@ export default function LaporanBulanan({ profile }) {
             items: [
               kondisiBerisiko > 0 ? `${kondisiBerisiko} cabang berisiko tinggi perlu monitoring intensif.` : "Menjaga konsistensi cabang yang sudah berada dalam kondisi baik.",
               "Melakukan stock opname berkala di seluruh cabang.",
-              top5Domain.length ? `Melaksanakan refresh SOP untuk kategori \"${top5Domain[0]}\" ke seluruh tim toko.` : "Melaksanakan refresh SOP ke seluruh tim toko.",
+              top5Domain.length ? `Melaksanakan refresh SOP untuk kategori "${top5Domain[0]}" ke seluruh tim toko.` : "Melaksanakan refresh SOP ke seluruh tim toko.",
             ],
           },
           {
@@ -2231,6 +2286,7 @@ export default function LaporanBulanan({ profile }) {
           ry += bh + 0.13;
         });
 
+        // ── Ringkasan Eksekutif (bar bawah) ──
         s.addShape(pptx.ShapeType.rect, { x: 0, y: 7.0, w: 12.6, h: 0.5, fill: { color: PURPLE } });
         s.addText("\u{1F4A1} RINGKASAN EKSEKUTIF:", { x: 0.3, y: 7.0, w: 2.3, h: 0.5, fontSize: 9.5, bold: true, color: GOLD, valign: "middle", margin: 0 });
         const kesInfo = kesNow !== null ? kesehatanStatusInfo(kesNow) : null;
@@ -2251,17 +2307,19 @@ export default function LaporanBulanan({ profile }) {
         addLogo(s, 11.3, 0.3);
         s.addShape(pptx.ShapeType.rect, { x: 11.05, y: 0.32, w: 0.014, h: 0.5, fill: { color: "8a7bc2" } });
 
+        // Dekorasi titik-titik — pojok yang beneran kosong (kiri atas, kanan bawah), jauh dari teks manapun
         for (let i = 0; i < 4; i++) {
           for (let j = 0; j < 3; j++) {
-            s.addShape(pptx.ShapeType.ellipse, { x: 0.3 + i * 0.16, y: 0.3 + j * 0.16, w: 0.04, h: 0.04, fill: { color: "FFFFFF" } });
+            s.addShape(pptx.ShapeType.ellipse, { x: 0.3 + i * 0.16, y: 0.3 + j * 0.16, w: 0.04, h: 0.04, fill: { color: "FFFFFF" }, line: { type: "none" } });
           }
         }
         for (let i = 0; i < 3; i++) {
           for (let j = 0; j < 3; j++) {
-            s.addShape(pptx.ShapeType.ellipse, { x: 12.4 + i * 0.16, y: 4.7 + j * 0.16, w: 0.04, h: 0.04, fill: { color: "FFFFFF" } });
+            s.addShape(pptx.ShapeType.ellipse, { x: 12.4 + i * 0.16, y: 4.7 + j * 0.16, w: 0.04, h: 0.04, fill: { color: "FFFFFF" }, line: { type: "none" } });
           }
         }
 
+        // Badge ikon lingkaran tengah
         s.addShape(pptx.ShapeType.ellipse, { x: 6.07, y: 0.65, w: 1.2, h: 1.2, fill: { color: "1f1147" }, line: { color: GOLD, width: 2.5 } });
         s.addText("\u{1F4CB}", { x: 6.07, y: 0.65, w: 1.2, h: 1.2, fontSize: 40, align: "center", valign: "middle", margin: 0 });
 
@@ -2277,6 +2335,7 @@ export default function LaporanBulanan({ profile }) {
           { text: " \u2014 PT. KLA Teknologi Indonesia", options: { color: WHITE } },
         ], { x: 0, y: 3.6, w: 13.33, h: 0.4, align: "center", fontSize: 15, margin: 0 });
 
+        // Bar nilai perusahaan bawah
         const values = [
           { icon: "\u{1F3AF}", label: "INTEGRITAS", desc: "Menjaga kejujuran dan\nobjektivitas dalam setiap audit" },
           { icon: "\u{1F6E1}\u{FE0F}", label: "PROFESIONALISME", desc: "Bekerja cermat, independen,\ndan sesuai standar terbaik" },
@@ -2293,6 +2352,7 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
+      // Nomor halaman — ditambahin paling akhir buat semua slide, biar selalu di atas elemen lain.
       allSlideRefs.forEach((s, i) => {
         s.addShape(pptx.ShapeType.ellipse, { x: 12.78, y: 6.95, w: 0.4, h: 0.4, fill: { color: PURPLE }, line: { color: GOLD, width: 1.25 } });
         s.addText(String(i + 1), { x: 12.78, y: 6.95, w: 0.4, h: 0.4, fontSize: 12.5, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
@@ -2375,6 +2435,7 @@ export default function LaporanBulanan({ profile }) {
                   className="btn"
                   style={{ flex: 1 }}
                   onClick={() => {
+                    // Default-in pilihan yang belum disentuh user ke opsi pertama (audit paling baru)
                     const filled = { ...multiAuditChoices };
                     pendingMultiAudit.forEach((p) => {
                       const key = `${p.branchId}|${p.moduleKey}`;
