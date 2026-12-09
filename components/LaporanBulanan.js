@@ -4,6 +4,7 @@ import { calcWeightedFromRecord, CATS, CONDITION_ITEMS, isLegacyChecklistRecord,
 import { kesehatanStatusInfo, serviceStatusInfo, laptopStatusInfo } from "../lib/stokConfig";
 import { INVENTARIS_CATEGORIES } from "./AuditInventaris";
 import { bentukPerItem, statusKategori } from "../lib/format-ba";
+import { buatRingkasan } from "./AnalisisToko";
 import BranchMultiSelect from "./BranchMultiSelect";
 import { sortBranches } from "../lib/branchOrder";
 import { kpiItemsFor, calcKPI, totalKpiInfo } from "../lib/kpiConfig";
@@ -381,6 +382,17 @@ export default function LaporanBulanan({ profile }) {
         : allBr.filter((b) => selectedBranchIds.includes(b.id));
       if (!branches.length) throw new Error("Pilih minimal 1 cabang dulu.");
       const selectedBranchIdSet = new Set(branches.map((b) => b.id));
+
+      // Analisis Toko mengikuti isolasi auditor pada modul sumber (semua periode).
+      let analisisQuery = supabase.from("audit_generic").select("*")
+        .eq("module", "analisis_toko").eq("period", period)
+        .in("branch_id", branches.map((b) => b.id));
+      if (isolate) analisisQuery = analisisQuery.eq("submitted_by", profile.id);
+      const { data: analisisRows, error: analisisError } = await analisisQuery
+        .order("created_at", { ascending: false }).order("id", { ascending: false });
+      if (analisisError) throw new Error("Gagal mengambil Analisis Toko: " + analisisError.message);
+      const analisisByBranch = groupByBranch(analisisRows || []);
+
 
       // ── Rata-rata company-wide per bulan (6 bulan terakhir) — buat chart tren ──
       function monthlyAvg(records, valueKey, isJsonb, moduleKey) {
@@ -2242,6 +2254,64 @@ export default function LaporanBulanan({ profile }) {
           `Tindak Lanjut: ${totalTemuanKepatuhan > 0 ? totalTemuanKepatuhan + " temuan perlu dituntaskan" : "Tidak ada temuan terbuka"}`,
         ].join("    \u2022    ");
         s.addText(eksekutif, { x: 2.7, y: 7.0, w: 9.6, h: 0.5, fontSize: 8.7, color: "E4DCFF", valign: "middle", margin: 0 });
+      }
+
+      // ── Analisis Toko: ringkasan manajemen, tanpa jawaban wawancara mentah ──
+      {
+        const summaries = branches.map((b) => {
+          const entries = analisisByBranch[b.id] || [];
+          const confirmed = entries.filter((r) => r.data?.dikonfirmasi === true);
+          return { branch: b, entries, confirmed };
+        });
+        // Rekap juga menampilkan cabang yang belum punya analisis atau belum final.
+        for (let offset = 0; offset < summaries.length; offset += 15) {
+          const s = newSlide();
+          addHeader(s, "ANALISIS TOKO | REKAP");
+          s.addText("Status Analisis Toko", { x: 0.45, y: 0.8, w: 12.3, h: 0.45, fontSize: 25, bold: true, color: PURPLE, margin: 0 });
+          s.addText(`${summaries.filter((x) => x.confirmed.length).length} dari ${summaries.length} cabang memiliki analisis terkonfirmasi`, { x: 0.45, y: 1.3, w: 12.3, h: 0.35, fontSize: 14, color: GREY, margin: 0 });
+          summaries.slice(offset, offset + 15).forEach((x, i) => {
+            const y = 1.85 + i * 0.32;
+            const status = x.confirmed.length ? `${x.confirmed.length} terkonfirmasi` : x.entries.length ? "Belum dikonfirmasi" : "Belum ada analisis";
+            s.addShape(pptx.ShapeType.rect, { x: 0.45, y, w: 12.35, h: 0.30, line: { color: "FFFFFF", transparency: 100 }, fill: { color: i % 2 ? "F1EDF7" : "FAF9FC" } });
+            s.addText(x.branch.name, { x: 0.6, y, w: 7.5, h: 0.30, fontSize: 12, color: PURPLE, margin: 0 });
+            s.addText(status, { x: 8.2, y, w: 4.4, h: 0.30, fontSize: 12, bold: true, color: x.confirmed.length ? GREEN : x.entries.length ? AMBER : GREY, margin: 0 });
+          });
+        }
+        // Bungkus teks dan paginasi supaya ringkasan panjang tidak dipotong.
+        function wrapAnalisis(text, width = 90) {
+          return String(text).split("\n").flatMap((line) => {
+            if (!line.trim()) return [""];
+            const result = [];
+            let current = "";
+            for (const word of line.trim().split(/\s+/)) {
+              if (current && current.length + word.length + 1 > width) { result.push(current); current = ""; }
+              let rest = word;
+              while (rest.length > width) { if (current) { result.push(current); current = ""; } result.push(rest.slice(0, width)); rest = rest.slice(width); }
+              if (rest) current += (current ? " " : "") + rest;
+            }
+            if (current) result.push(current);
+            return result;
+          });
+        }
+        summaries.forEach(({ branch, confirmed }) => {
+          confirmed.forEach((entry, index) => {
+            const namaAcuan = allBr.find((b) => String(b.id) === String(entry.data?.acuanId))?.name || "";
+            const summary = buatRingkasan({ data: entry.data, namaCabang: branch.name, periode: periodeLabel(period), namaAcuan });
+            const lines = wrapAnalisis(summary.split("\n").slice(1).join("\n"));
+            const pageSize = 17;
+            const pageCount = Math.max(1, Math.ceil(lines.length / pageSize));
+            for (let page = 0; page < pageCount; page++) {
+              const s = newSlide();
+              addHeader(s, "ANALISIS TOKO | DETAIL");
+              s.addText(branch.name, { x: 0.45, y: 0.8, w: 12.3, h: 0.48, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
+              s.addText(`Terkonfirmasi auditor  |  Catatan ${index + 1}/${confirmed.length}  |  Bagian ${page + 1}/${pageCount}`, { x: 0.45, y: 1.34, w: 12.3, h: 0.32, fontSize: 12, color: GREEN, margin: 0 });
+              lines.slice(page * pageSize, (page + 1) * pageSize).forEach((line, i) => {
+                const heading = line.length > 0 && line === line.toUpperCase() && /[A-Z]/.test(line);
+                s.addText(line, { x: 0.55, y: 1.85 + i * 0.28, w: 12.1, h: 0.28, fontSize: 13, bold: heading, color: heading ? PURPLE : "333333", margin: 0, valign: "mid" });
+              });
+            }
+          });
+        });
       }
 
       // ── Terima kasih ──

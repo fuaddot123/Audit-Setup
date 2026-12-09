@@ -518,6 +518,9 @@ export default function AnalisisToko({ profile }) {
   const [data, setData] = useState(freshAnalisis());
   const [langkah, setLangkah] = useState("temuan");
   const [versi, setVersi] = useState("inti");
+  const [mode, setMode] = useState("ringkas");
+  const [cari, setCari] = useState("");
+  const [filterStatus, setFilterStatus] = useState("semua");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(true);
   const [error, setError] = useState(null);
@@ -534,9 +537,9 @@ export default function AnalisisToko({ profile }) {
 
   // Auto-save draf lokal setiap ada perubahan yang belum tersimpan ke server
   useEffect(() => {
-    if (!draftKey || !canEdit || saved) return;
+    if (!draftKey || !canEdit || saved || loadingEntry) return;
     try { localStorage.setItem(draftKey, JSON.stringify({ entryId, data, ts: Date.now() })); } catch {}
-  }, [data, saved, draftKey, canEdit, entryId]);
+  }, [data, saved, draftKey, canEdit, entryId, loadingEntry]);
 
   async function loadBranches() {
     setLoadingBranches(true);
@@ -572,7 +575,7 @@ export default function AnalisisToko({ profile }) {
     setDraftPulih(false);
 
     const { data: rows, error: err } = await queryAnalisis((q) => q.eq("branch_id", b.id).order("created_at", { ascending: false }));
-    if (err) setError(err.message);
+    if (err) { setError(err.message); setSelectedBranch(null); setLoadingEntry(false); return; }
     const list = rows || [];
     setEntries(list);
 
@@ -584,7 +587,7 @@ export default function AnalisisToko({ profile }) {
     } catch {}
 
     if (lokal && lokal.data && canEdit) {
-      setEntryId(lokal.entryId || (list[0]?.id ?? null));
+      setEntryId(lokal.entryId ?? null);
       setData(normalizeAnalisis(lokal.data));
       setSaved(false);
       setDraftPulih(true);
@@ -618,14 +621,15 @@ export default function AnalisisToko({ profile }) {
     setSelectedBranch(null);
   }
 
-  const ubah = (fn) => { setData((d) => fn(d)); setSaved(false); };
-  const set = (k, v) => ubah((d) => ({ ...d, [k]: v }));
+  const ubah = (fn) => { setData((d) => ({ ...fn(d), dikonfirmasi: false })); setSaved(false); };
+  const set = (k, v) => { if (k === "dikonfirmasi") { setData((d) => ({ ...d, dikonfirmasi: v })); setSaved(false); } else ubah((d) => ({ ...d, [k]: v })); };
   const setIn = (k, sub, v) => ubah((d) => ({ ...d, [k]: { ...d[k], [sub]: v } }));
   const ubahItem = (k, id, patch) => ubah((d) => ({ ...d, [k]: d[k].map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
   const hapusItem = (k, id) => ubah((d) => ({ ...d, [k]: d[k].filter((x) => x.id !== id) }));
 
   async function simpan() {
-    if (!canEdit) return;
+    if (!canEdit || loadingEntry || saving) return;
+    if (data.dikonfirmasi && (!data.kesimpulan.trim() || !data.fakta.some(f => f.isi?.trim()))) { setError("Isi minimal satu catatan fakta/dugaan dan kesimpulan sebelum konfirmasi."); return; }
     setSaving(true);
     setError(null);
     try {
@@ -653,7 +657,7 @@ export default function AnalisisToko({ profile }) {
   }
 
   async function hapus() {
-    if (!entryId) return;
+    if (!entryId || !canEdit || loadingEntry || saving) return;
     if (!window.confirm("Hapus analisis ini? Tindakan ini tidak bisa dibatalkan.")) return;
     const { error: err } = await supabase.from("audit_generic").delete().eq("id", entryId);
     if (err) { setError(err.message); return; }
@@ -681,8 +685,8 @@ export default function AnalisisToko({ profile }) {
   const header = (
     <div style={{ background: "var(--surface)", padding: "18px 28px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
       <div>
-        <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Analisis Toko</div>
-        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Pembantu analisis 3 fase di lapangan &mdash; kesimpulan tetap di tangan auditor</div>
+        <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Analisis Toko V2</div>
+        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Catatan lapangan manual · Fakta, pendalaman, dan kesimpulan auditor</div>
       </div>
       <div style={{ display: "flex", gap: 6 }}>
         <button className={tab === "analisis" ? "btn" : "btn-ghost"} onClick={() => setTab("analisis")}>Analisis</button>
@@ -707,11 +711,15 @@ export default function AnalisisToko({ profile }) {
         </div>
         <div style={{ padding: 24 }}>
           {error && <div style={{ color: "var(--danger-text)", fontSize: 13, marginBottom: 12 }}>{error}</div>}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 10, marginBottom: 16 }}>
+          {[["Total cabang", branches.length], ["Dikonfirmasi", branches.filter(b => ringkasList[b.id]?.final).length], ["Draft", branches.filter(b => ringkasList[b.id] && !ringkasList[b.id].final).length], ["Belum ada", branches.filter(b => !ringkasList[b.id]).length]].map(([label,n]) => <div key={label} style={{...kartu, marginBottom:0}}><div style={kecil}>{label}</div><div style={{fontSize:26,fontWeight:700}}>{n}</div></div>)}
+          </div>
+          <div style={{display:"flex",gap:10,flexWrap:"wrap",marginBottom:16}}><input className="input" placeholder="Cari cabang…" value={cari} onChange={e=>setCari(e.target.value)} /><select className="input" value={filterStatus} onChange={e=>setFilterStatus(e.target.value)}><option value="semua">Semua status</option><option value="final">Dikonfirmasi</option><option value="draft">Draft</option><option value="kosong">Belum ada</option></select></div>
           {loadingBranches ? (
             <div style={{ color: "var(--text-secondary)" }}>Memuat cabang…</div>
           ) : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
-              {branches.map((b) => {
+              {branches.filter(b => b.name.toLowerCase().includes(cari.toLowerCase()) && (filterStatus === "semua" || (filterStatus === "final" ? ringkasList[b.id]?.final : filterStatus === "draft" ? ringkasList[b.id] && !ringkasList[b.id].final : !ringkasList[b.id]))).map((b) => {
                 const r = ringkasList[b.id];
                 return (
                   <div key={b.id} onClick={() => pickBranch(b)} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "16px 18px", cursor: "pointer" }}>
@@ -753,7 +761,8 @@ export default function AnalisisToko({ profile }) {
           <Field label="Tanggal kunjungan"><Teks type="date" value={data.tanggal} disabled={!canEdit} onChange={(v) => set("tanggal", v)} /></Field>
           <Field label="Store leader"><Teks value={data.konteks.leader} disabled={!canEdit} onChange={(v) => setIn("konteks", "leader", v)} /></Field>
           <Field label="Menjabat sejak"><Teks value={data.konteks.leaderSejak} disabled={!canEdit} placeholder="mis. Agt 2026" onChange={(v) => setIn("konteks", "leaderSejak", v)} /></Field>
-          <Field label="Usia & ukuran toko"><Teks value={data.konteks.usiaToko} disabled={!canEdit} placeholder="mis. 3 thn / sedang" onChange={(v) => setIn("konteks", "usiaToko", v)} /></Field>
+          <Field label="Usia toko"><Teks value={data.konteks.usiaToko} disabled={!canEdit} placeholder="mis. Lebih dari 3 tahun" onChange={(v) => setIn("konteks", "usiaToko", v)} /></Field>
+          <Field label="Ukuran toko"><Teks value={data.konteks.ukuran} disabled={!canEdit} onChange={v=>setIn("konteks","ukuran",v)} placeholder="Kecil / sedang / besar" /></Field>
           <Field label="Jumlah staf"><Teks value={data.konteks.jumlahStaf} disabled={!canEdit} placeholder="mis. 5 orang" onChange={(v) => setIn("konteks", "jumlahStaf", v)} /></Field>
         </div>
 
@@ -873,7 +882,9 @@ export default function AnalisisToko({ profile }) {
       )}
 
       {data.wawancara.map((w) => {
-        const qs = bankPertanyaan(data.jenis, w.peran, versi);
+        const allQs = bankPertanyaan(data.jenis, w.peran, "lengkap");
+        const quickIds = w.peran === "leader" ? ["L1","L3","L10"] : ["S2","S3","S5"];
+        const qs = versi === "lengkap" ? allQs : allQs.filter(q => (mode === "ringkas" ? quickIds.includes(q.id) : q.inti) || w.jawaban?.[q.id]?.teks || w.jawaban?.[q.id]?.tema);
         return (
           <div key={w.id} style={kartu}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
@@ -1017,14 +1028,15 @@ export default function AnalisisToko({ profile }) {
         <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn-ghost" onClick={salinRingkasan}>{disalin ? "Tersalin ✓" : "Salin teks"}</button>
           <label style={{ fontSize: 13, display: "flex", gap: 6, alignItems: "center", fontWeight: 500 }}>
-            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
-            Sudah saya periksa dan konfirmasi sebagai auditor
+            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit || (!data.dikonfirmasi && (!data.kesimpulan.trim() || !data.fakta.some(f=>f.isi?.trim())))} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
+            Sudah saya periksa dan konfirmasi sebagai auditor (simpan untuk export)
           </label>
         </div>
       </div>
     </>
   );
 
+  const selesai = [data.fakta.some(f=>f.isi?.trim()), data.wawancara.some(w=>Object.values(w.jawaban||{}).some(j=>j?.teks?.trim())) || data.hipotesis.some(h=>h.teks?.trim()), !!data.kesimpulan.trim()];
   const panel = { temuan: panelTemuan, wawancara: panelWawancara, kesimpulan: panelKesimpulan }[langkah];
 
   return (
@@ -1047,13 +1059,13 @@ export default function AnalisisToko({ profile }) {
                 {canEdit && <option value="baru">+ Analisis baru</option>}
               </select>
             )}
-            {canEdit && <button className="btn" disabled={saving} onClick={simpan}>{saving ? "Menyimpan…" : "Simpan"}</button>}
-            {canEdit && entryId && isOwnerOrAdmin && <button className="btn-ghost" onClick={hapus} style={{ color: "var(--danger-text)" }}>Hapus</button>}
+            {canEdit && <button className="btn" disabled={saving || loadingEntry} onClick={simpan}>{saving ? "Menyimpan…" : "Simpan"}</button>}
+            {canEdit && entryId && isOwnerOrAdmin && <button className="btn-ghost" disabled={saving || loadingEntry} onClick={hapus} style={{ color: "var(--danger-text)" }}>Hapus</button>}
           </div>
         </div>
         <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
-          {LANGKAH.map((l) => (
-            <button key={l.id} className={langkah === l.id ? "btn" : "btn-ghost"} onClick={() => setLangkah(l.id)} style={{ fontSize: 12.5 }}>{l.label}</button>
+          {LANGKAH.map((l, i) => (
+            <button key={l.id} className={langkah === l.id ? "btn" : "btn-ghost"} onClick={() => setLangkah(l.id)} style={{ fontSize: 12.5 }}>{selesai[i] ? "✓ " : ""}{l.label}</button>
           ))}
         </div>
       </div>
@@ -1064,6 +1076,12 @@ export default function AnalisisToko({ profile }) {
           <div style={{ color: "var(--text-secondary)" }}>Memuat…</div>
         ) : (
           <>
+            <div style={{...kartu, borderLeft:"4px solid #F4B740"}}>
+              <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap",alignItems:"center"}}><strong>Mode pengisian</strong><div style={{display:"flex",gap:6}}><button className={mode === "ringkas" ? "btn" : "btn-ghost"} onClick={()=>{setMode("ringkas");setVersi("inti");}}>Ringkas</button><button className={mode === "mendalam" ? "btn" : "btn-ghost"} onClick={()=>{setMode("mendalam");setVersi("lengkap");}}>Pendalaman</button></div></div>
+              <div style={{...kecil,marginTop:8}}>Semua isi ditulis auditor. Mode ringkas menampilkan 3 pertanyaan utama per narasumber; jawaban lama tetap terlihat. Pendalaman menampilkan seluruh pertanyaan.</div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginTop:12}}>{[["Catatan",data.fakta.filter(f=>f.isi?.trim()).length],["Narasumber",data.wawancara.length],["Dugaan",data.hipotesis.filter(h=>h.teks?.trim()).length]].map(([label,n])=><div key={label} style={{background:"var(--surface-alt)",padding:10,borderRadius:8}}><div style={kecil}>{label}</div><strong style={{fontSize:20}}>{n}</strong></div>)}</div>
+              <div style={{...kecil,marginTop:10}}>{data.dikonfirmasi ? (saved ? "Dikonfirmasi · siap export" : "Konfirmasi belum disimpan") : "Draft · belum masuk detail laporan bulanan"}</div>
+            </div>
             <div style={{ ...kecil, marginBottom: 12 }}>{LANGKAH[idxLangkah]?.ringkas}</div>
             {panel}
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
