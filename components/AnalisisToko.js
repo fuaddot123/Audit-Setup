@@ -250,6 +250,11 @@ export function freshAnalisis() {
     kesimpulan: "",
     keyakinan: "dugaan",
     diminta: "",
+    eskalasi: false,
+    rencanaTambahan: [],
+    topikAnalisis: [],
+    pptRingkas: "",
+    versiWorkspace: 3,
     belumDiketahui: [],
     dikonfirmasi: false,
   };
@@ -261,6 +266,10 @@ export function normalizeAnalisis(raw) {
   return {
     ...f,
     ...raw,
+    versiWorkspace: raw.versiWorkspace || 2,
+    eskalasi: raw.eskalasi ?? !!raw.diminta?.trim(),
+    rencanaTambahan: Array.isArray(raw.rencanaTambahan) ? raw.rencanaTambahan : [],
+    topikAnalisis: Array.isArray(raw.topikAnalisis) ? raw.topikAnalisis : [],
     konteks: { ...f.konteks, ...(raw.konteks || {}) },
     pemantik: { ...f.pemantik, ...(raw.pemantik || {}) },
     rencana: { ...f.rencana, ...(raw.rencana || {}) },
@@ -379,7 +388,7 @@ export function buatRingkasan({ data, namaCabang, periode, namaAcuan }) {
   }
 
   if (d.kesimpulan.trim()) L.push("", `KESIMPULAN (${LABEL_KEYAKINAN[d.keyakinan] || "Dugaan"})`, d.kesimpulan.trim());
-  if (d.diminta.trim()) L.push("", "YANG DIMINTA DARI BOS", d.diminta.trim());
+  if (d.eskalasi && d.diminta.trim()) L.push("", "ESKALASI MANAJEMEN", d.diminta.trim());
 
   const belum = d.belumDiketahui.filter((x) => x && x.trim());
   if (belum.length) { L.push("", "BELUM DIKETAHUI"); belum.forEach((x) => L.push(`- ${x.trim()}`)); }
@@ -527,6 +536,14 @@ export default function AnalisisToko({ profile }) {
   const [loadingEntry, setLoadingEntry] = useState(false);
   const [disalin, setDisalin] = useState(false);
   const [belumInput, setBelumInput] = useState("");
+  const [bulkFakta,setBulkFakta]=useState("");
+  const [cariFakta,setCariFakta]=useState("");
+  const [pilihanFakta,setPilihanFakta]=useState([]);
+  const [aspekMassal,setAspekMassal]=useState("");
+  const [sumberMassal,setSumberMassal]=useState("");
+  const [statusMassal,setStatusMassal]=useState("dugaan");
+  const [narasumberAktif,setNarasumberAktif]=useState("");
+
   const [draftPulih, setDraftPulih] = useState(false);
   const [bukaPemantik, setBukaPemantik] = useState(false);
 
@@ -621,6 +638,7 @@ export default function AnalisisToko({ profile }) {
     setSelectedBranch(null);
   }
 
+  useEffect(()=>{setBulkFakta("");setPilihanFakta([]);setCariFakta("");setNarasumberAktif("");},[selectedBranch,entryId]);
   const ubah = (fn) => { setData((d) => ({ ...fn(d), dikonfirmasi: false })); setSaved(false); };
   const set = (k, v) => { if (k === "dikonfirmasi") { setData((d) => ({ ...d, dikonfirmasi: v })); setSaved(false); } else ubah((d) => ({ ...d, [k]: v })); };
   const setIn = (k, sub, v) => ubah((d) => ({ ...d, [k]: { ...d[k], [sub]: v } }));
@@ -812,30 +830,31 @@ export default function AnalisisToko({ profile }) {
           <div style={{ fontWeight: 600, fontSize: 13.5 }}>Fakta &amp; Dugaan Awal ({data.fakta.length})</div>
           <div style={kecil}>Sumber terisi: {sumberAktif.length} jenis</div>
         </div>
-        {data.fakta.length === 0 && <div style={kecil}>Belum ada catatan. Masukkan temuan angka dari laporan (stok, SN, kas kecil) dan apa yang terlihat langsung di toko.</div>}
-        {data.fakta.map((f) => (
-          <div key={f.id} style={{ borderTop: "1px solid var(--border)", padding: "10px 0" }}>
-            {f.topik && <div style={{ ...kecil, marginBottom: 4 }}>Fokus amatan: {f.topik}</div>}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 8, marginBottom: 6 }}>
-              <Field label="Aspek"><Pilih value={f.aspek} disabled={!canEdit} onChange={(v) => ubahItem("fakta", f.id, { aspek: v })} opsi={ASPEK} /></Field>
-              <Field label="Sumber"><Pilih value={f.sumber} disabled={!canEdit} onChange={(v) => ubahItem("fakta", f.id, { sumber: v })} opsi={SUMBER} /></Field>
-              <Field label="Status bukti"><Pilih value={f.kepastian} disabled={!canEdit} onChange={(v) => ubahItem("fakta", f.id, { kepastian: v })} opsi={[["fakta", "Fakta (ada bukti/data)"], ["dugaan", "Dugaan awal"]]} /></Field>
-            </div>
-            <Teks rows={2} value={f.isi} disabled={!canEdit} placeholder="Catat apa yang terlihat atau terukur, bukan penilaian watak orang" onChange={(v) => ubahItem("fakta", f.id, { isi: v })} />
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
-              <label style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}>
-                <input type="checkbox" checked={!!f.menonjol} disabled={!canEdit} onChange={(e) => ubahItem("fakta", f.id, { menonjol: e.target.checked })} /> Menonjol / berulang
-              </label>
-              {canEdit && <button className="btn-ghost" style={{ fontSize: 12, color: "var(--danger-text)" }} onClick={() => hapusItem("fakta", f.id)}>Hapus</button>}
-            </div>
+        {canEdit && <div style={{display:"grid",gap:8,marginBottom:12}}>
+          <Teks rows={7} value={bulkFakta} onChange={setBulkFakta} placeholder="Paste catatan lapangan. Satu baris = satu catatan. Opsional: [Aspek] isi catatan." />
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:8}}>
+            <Field label="Aspek default (bebas)"><Teks value={aspekMassal} onChange={setAspekMassal} /></Field>
+            <Field label="Sumber default (bebas)"><Teks value={sumberMassal} onChange={setSumberMassal} /></Field>
+            <Field label="Status awal"><Pilih value={statusMassal} onChange={setStatusMassal} opsi={[["dugaan","Dugaan / belum diverifikasi"],["fakta","Fakta terverifikasi"]]} /></Field>
           </div>
-        ))}
-        {canEdit && (
-          <button className="btn-ghost" style={{ fontSize: 12, marginTop: 6 }}
-            onClick={() => ubah((d) => ({ ...d, fakta: [...d.fakta, { id: uid(), aspek: ASPEK[0], isi: "", sumber: SUMBER[0], kepastian: "fakta", menonjol: false }] }))}>
-            + Tambah catatan fakta
-          </button>
-        )}
+          <button className="btn-ghost" disabled={!bulkFakta.trim()} onClick={()=>{const rows=bulkFakta.split(/\r?\n/).map(x=>x.replace(/^\s*(?:[-•*]|\d+[.)])\s*/,"").trim()).filter(Boolean).map(x=>{const m=x.match(/^\[([^\]]+)\]\s*(.*)$/);return {id:uid(),aspek:m?m[1]:aspekMassal,isi:m?m[2]:x,sumber:sumberMassal,kepastian:statusMassal,menonjol:false,ppt:false};});ubah(d=>({...d,versiWorkspace:3,fakta:[...d.fakta,...rows]}));setBulkFakta("");}}>+ Tambahkan semua catatan</button>
+          <button className="btn-ghost" onClick={()=>ubah(d=>({...d,fakta:[...d.fakta,{id:uid(),aspek:"",sumber:"",isi:"",kepastian:"dugaan",menonjol:false,ppt:false}]}))}>+ Catatan tunggal</button>
+        </div>}
+        <Teks value={cariFakta} onChange={setCariFakta} placeholder="Cari isi, aspek, sumber..." />
+        {canEdit && <div style={{display:"flex",gap:8,flexWrap:"wrap",margin:"8px 0"}}>
+          <button className="btn-ghost" onClick={()=>setPilihanFakta(data.fakta.filter(f=>`${f.isi} ${f.aspek} ${f.sumber}`.toLowerCase().includes(cariFakta.toLowerCase())).map(f=>f.id))}>Pilih hasil pencarian</button>
+          <button className="btn-ghost" onClick={()=>setPilihanFakta([])}>Batal pilih</button>
+          <button className="btn-ghost" disabled={!pilihanFakta.length} onClick={()=>ubah(d=>({...d,fakta:d.fakta.map(f=>pilihanFakta.includes(f.id)?{...f,aspek:aspekMassal||f.aspek,sumber:sumberMassal||f.sumber,kepastian:statusMassal}:f)}))}>Terapkan aspek/sumber/status default</button>
+          <button className="btn-ghost" disabled={!pilihanFakta.length} onClick={()=>ubah(d=>({...d,versiWorkspace:3,fakta:d.fakta.map(f=>pilihanFakta.includes(f.id)?{...f,ppt:true}:f)}))}>Pilih untuk PPT</button>
+        </div>}
+        <datalist id="aspek-v3">{ASPEK.map(x=><option key={x} value={x}/>)}</datalist><datalist id="sumber-v3">{SUMBER.map(x=><option key={x} value={x}/>)}</datalist>
+        {data.fakta.filter(f=>`${f.isi} ${f.aspek} ${f.sumber}`.toLowerCase().includes(cariFakta.toLowerCase())).map(f=><div key={f.id} style={{borderTop:"1px solid var(--border)",padding:"8px 0",display:"flex",gap:8,alignItems:"flex-start"}}>
+          {canEdit&&<input type="checkbox" checked={pilihanFakta.includes(f.id)} onChange={e=>setPilihanFakta(old=>e.target.checked?[...old,f.id]:old.filter(x=>x!==f.id))}/>}
+          <details style={{flex:1,minWidth:0}}><summary style={{cursor:"pointer",whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{f.aspek||"Belum dikategorikan"} · {f.kepastian} {f.menonjol?"★":""} {f.ppt?"· PPT":""}<div style={{fontSize:13,marginTop:4}}>{f.isi||"Catatan kosong — buka untuk edit"}</div></summary>
+            <div style={{display:"grid",gap:8,marginTop:8}}><Field label="Aspek"><input className="input" list="aspek-v3" value={f.aspek||""} disabled={!canEdit} onChange={e=>ubahItem("fakta",f.id,{aspek:e.target.value})}/></Field><Field label="Sumber"><input className="input" list="sumber-v3" value={f.sumber||""} disabled={!canEdit} onChange={e=>ubahItem("fakta",f.id,{sumber:e.target.value})}/></Field>
+            <Pilih value={f.kepastian} disabled={!canEdit} onChange={v=>ubahItem("fakta",f.id,{kepastian:v})} opsi={[["fakta","Fakta"],["dugaan","Dugaan"]]}/><Teks rows={5} value={f.isi} disabled={!canEdit} onChange={v=>ubahItem("fakta",f.id,{isi:v})}/>
+            <label><input type="checkbox" checked={!!f.menonjol} disabled={!canEdit} onChange={e=>ubahItem("fakta",f.id,{menonjol:e.target.checked})}/> Menonjol / berulang</label><label><input type="checkbox" checked={!!f.ppt} disabled={!canEdit} onChange={e=>ubah(d=>({...d,versiWorkspace:3,fakta:d.fakta.map(x=>x.id===f.id?{...x,ppt:e.target.checked}:x)}))}/> Masukkan ke PPT</label>
+            {canEdit&&<button className="btn-ghost" onClick={()=>{if(window.confirm("Hapus catatan ini?"))hapusItem("fakta",f.id);}}>Hapus</button>}</div></details></div>)}
       </div>
 
       <div style={kartu}>
@@ -881,10 +900,11 @@ export default function AnalisisToko({ profile }) {
         </div>
       )}
 
-      {data.wawancara.map((w) => {
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{data.wawancara.map(w=><button key={w.id} className="btn-ghost" onClick={()=>setNarasumberAktif(w.id)}>{w.kode}</button>)}</div>
+      {data.wawancara.filter(w=>w.id===(data.wawancara.some(x=>x.id===narasumberAktif)?narasumberAktif:data.wawancara[0]?.id)).map((w) => {
         const allQs = bankPertanyaan(data.jenis, w.peran, "lengkap");
         const quickIds = w.peran === "leader" ? ["L1","L3","L10"] : ["S2","S3","S5"];
-        const qs = versi === "lengkap" ? allQs : allQs.filter(q => (mode === "ringkas" ? quickIds.includes(q.id) : q.inti) || w.jawaban?.[q.id]?.teks || w.jawaban?.[q.id]?.tema);
+        const qs = [...(versi === "lengkap" ? allQs : allQs.filter(q => (mode === "ringkas" ? quickIds.includes(q.id) : q.inti) || w.jawaban?.[q.id]?.teks || w.jawaban?.[q.id]?.tema)), ...(w.pertanyaanTambahan||[])];
         return (
           <div key={w.id} style={kartu}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
@@ -904,6 +924,7 @@ export default function AnalisisToko({ profile }) {
                 </div>
               );
             })}
+            {canEdit&&<button className="btn-ghost" onClick={()=>{const teks=window.prompt("Pertanyaan tambahan");if(teks?.trim())ubahItem("wawancara",w.id,{pertanyaanTambahan:[...(w.pertanyaanTambahan||[]),{id:uid(),teks:teks.trim()}]});}}>+ Pertanyaan sendiri</button>}
             <Field label="Catatan tambahan di luar daftar">
               <Teks rows={2} value={w.tambahan} disabled={!canEdit} onChange={(v) => ubahItem("wawancara", w.id, { tambahan: v })} />
             </Field>
@@ -918,7 +939,7 @@ export default function AnalisisToko({ profile }) {
           Rumuskan 1–3 dugaan penyebab alur kerja, lalu tetapkan bukti apa yang mendukung dan apa yang menggugurkannya.
         </div>
         {data.hipotesis.map((h, i) => (
-          <div key={h.id} style={{ borderTop: "1px solid var(--border)", padding: "10px 0" }}>
+          <details key={h.id} style={{ borderTop: "1px solid var(--border)", padding: "10px 0" }}><summary style={{cursor:"pointer"}}>{h.teks||"Dugaan baru"} · {h.status}</summary>
             <Field label={`Dugaan ${i + 1} (mungkin X terjadi karena Y)`}>
               <Teks rows={2} value={h.teks} disabled={!canEdit} placeholder="mis. Mismatch SN terjadi karena barang masuk langsung ditaruh ke rak tanpa scan SN per unit" onChange={(v) => ubahItem("hipotesis", h.id, { teks: v })} />
             </Field>
@@ -931,7 +952,7 @@ export default function AnalisisToko({ profile }) {
               <Field label="Bukti temuan di lapangan"><Teks value={h.bukti} disabled={!canEdit} onChange={(v) => ubahItem("hipotesis", h.id, { bukti: v })} /></Field>
             </div>
             {canEdit && <button className="btn-ghost" style={{ fontSize: 12, color: "var(--danger-text)", marginTop: 6 }} onClick={() => hapusItem("hipotesis", h.id)}>Hapus dugaan</button>}
-          </div>
+          </details>
         ))}
         {canEdit && (
           <button className="btn-ghost" style={{ fontSize: 12, marginTop: 4 }}
@@ -985,8 +1006,11 @@ export default function AnalisisToko({ profile }) {
         </div>
       </div>
 
+      <div style={kartu}><div style={judulKartu}>Rekomendasi tambahan</div>{data.rencanaTambahan.map((r,i)=><details key={r.id}><summary>{r.dipilih||`Rekomendasi ${i+1}`}</summary>{[["dipilih","Rekomendasi"],["pendamping","Usulan penanggung jawab"],["durasi","Target evaluasi"],["ukuran","Indikator keberhasilan"]].map(([k,label])=><Field key={k} label={label}><Teks rows={2} value={r[k]} disabled={!canEdit} onChange={v=>ubahItem("rencanaTambahan",r.id,{[k]:v})}/></Field>)}{canEdit&&<button className="btn-ghost" onClick={()=>hapusItem("rencanaTambahan",r.id)}>Hapus</button>}</details>)}{canEdit&&<button className="btn-ghost" onClick={()=>ubah(d=>({...d,rencanaTambahan:[...d.rencanaTambahan,{id:uid(),dipilih:"",pendamping:"",durasi:"",ukuran:""}]}))}>+ Rekomendasi</button>}</div>
+      <div style={kartu}><div style={judulKartu}>Topik analisis (opsional)</div>{data.topikAnalisis.map(t=><details key={t.id}><summary>{t.judul||"Topik baru"}</summary><Field label="Judul"><Teks value={t.judul} disabled={!canEdit} onChange={v=>ubahItem("topikAnalisis",t.id,{judul:v})}/></Field><Field label="Fakta terkait">{data.fakta.map(f=><label key={f.id} style={{display:"block"}}><input type="checkbox" disabled={!canEdit} checked={(t.faktaIds||[]).includes(f.id)} onChange={e=>ubahItem("topikAnalisis",t.id,{faktaIds:e.target.checked?[...(t.faktaIds||[]),f.id]:(t.faktaIds||[]).filter(x=>x!==f.id)})}/> {f.isi}</label>)}</Field>{[["analisis","Analisis & dampak"],["kesimpulan","Kesimpulan"],["rekomendasi","Rekomendasi"]].map(([k,label])=><Field key={k} label={label}><Teks rows={4} value={t[k]} disabled={!canEdit} onChange={v=>ubahItem("topikAnalisis",t.id,{[k]:v})}/></Field>)}{canEdit&&<button className="btn-ghost" onClick={()=>hapusItem("topikAnalisis",t.id)}>Hapus topik</button>}</details>)}{canEdit&&<button className="btn-ghost" onClick={()=>ubah(d=>({...d,topikAnalisis:[...d.topikAnalisis,{id:uid(),judul:"",faktaIds:[],analisis:"",kesimpulan:"",rekomendasi:""}]}))}>+ Topik</button>}</div>
+      <div style={kartu}><div style={judulKartu}>Ringkasan khusus PPT (opsional)</div><div style={kecil}>Tulis sendiri ringkasan analisis dan dampak untuk manajemen. Jika kosong, export menggunakan kesimpulan auditor.</div><Teks rows={5} value={data.pptRingkas} disabled={!canEdit} onChange={v=>set("pptRingkas",v)}/></div>
       <div style={kartu}>
-        <div style={judulKartu}>Kesimpulan &amp; Permintaan ke Bos</div>
+        <div style={judulKartu}>Kesimpulan Auditor</div>
         {data.keyakinan === "fakta" && sumberAktif.length < 2 && (
           <div style={{ fontSize: 12, color: "#b8860b", background: "#F4B74022", padding: "8px 10px", borderRadius: 8, marginBottom: 8 }}>
             Pengingat standar triangulasi: baru tercatat {sumberAktif.length} jenis sumber bukti. Pastikan kesimpulan berstatus <b>Fakta</b> didukung minimal dua sumber independen (data, pengamatan, atau wawancara).
@@ -999,8 +1023,8 @@ export default function AnalisisToko({ profile }) {
           <Field label="Tingkat keyakinan">
             <Pilih value={data.keyakinan} disabled={!canEdit} onChange={(v) => set("keyakinan", v)} opsi={[["fakta", "Fakta (>= 2 sumber bukti)"], ["dugaan", "Dugaan (butuh uji lanjut)"]]} />
           </Field>
-          <Field label="Keputusan / dukungan yang diminta dari bos">
-            <Teks value={data.diminta} disabled={!canEdit} placeholder="mis. Persetujuan reimburse kas kecil minus & aturan wajib scan SN" onChange={(v) => set("diminta", v)} />
+          <Field label="Eskalasi Manajemen (opsional)"><label><input type="checkbox" checked={data.eskalasi} disabled={!canEdit} onChange={e=>set("eskalasi",e.target.checked)}/> Memerlukan perhatian manajemen</label>{data.eskalasi&&<>
+            <Teks value={data.diminta} disabled={!canEdit} placeholder="mis. Persetujuan reimburse kas kecil minus & aturan wajib scan SN" onChange={(v) => set("diminta", v)} /></>}
           </Field>
         </div>
 
@@ -1014,15 +1038,15 @@ export default function AnalisisToko({ profile }) {
           ))}
           {canEdit && (
             <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-              <input className="input" value={belumInput} placeholder="mis. 1 sales sedang libur sehingga belum diwawancarai" onChange={(e) => setBelumInput(e.target.value)} />
-              <button className="btn-ghost" onClick={() => { if (belumInput.trim()) { ubah((d) => ({ ...d, belumDiketahui: [...d.belumDiketahui, belumInput.trim()] })); setBelumInput(""); } }}>Tambah</button>
+              <textarea className="input" rows={3} value={belumInput} placeholder="mis. 1 sales sedang libur sehingga belum diwawancarai" onChange={(e) => setBelumInput(e.target.value)} />
+              <button className="btn-ghost" onClick={() => { if (belumInput.trim()) { ubah((d) => ({ ...d, belumDiketahui: [...d.belumDiketahui, ...belumInput.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)] })); setBelumInput(""); } }}>Tambah</button>
             </div>
           )}
         </div>
       </div>
 
       <div style={kartu}>
-        <div style={judulKartu}>Ringkasan untuk Bos (Siap Salin ke PPT)</div>
+        <div style={judulKartu}>Dokumentasi Analisis (Lengkap)</div>
         <div style={{ ...kecil, marginBottom: 8 }}>Kode dan jawaban mentah wawancara otomatis disembunyikan. Hanya tema yang disebut lebih dari satu orang yang ditampilkan.</div>
         <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: 12.5, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 12, margin: 0 }}>{ringkasan}</pre>
         <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>

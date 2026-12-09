@@ -2285,8 +2285,9 @@ export default function LaporanBulanan({ profile }) {
             txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
             txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
             const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
-            const f=facts.find(f=>f.menonjol)||facts[0];
-            const fields=[["BUKTI UTAMA",f?`${f.isi}${f.sumber?" ("+f.sumber+")":""}`:"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`].filter(Boolean).join(" · "),PURPLE],["DUKUNGAN PUSAT / BATAS BUKTI",[d.diminta,...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
+            const chosen=d.versiWorkspace>=3?facts.filter(f=>f.ppt):facts.filter(f=>f.menonjol);
+            const f=chosen.length?chosen.map(f=>f.isi).join(" · "):d.versiWorkspace>=3?"Belum ada fakta dipilih untuk PPT":facts[0]?.isi;
+            const fields=[["BUKTI UTAMA",f||"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.pptRingkas||d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`,...d.rencanaTambahan.map(r=>r.dipilih)].filter(Boolean).join(" · "),PURPLE],["ESKALASI / BATAS BUKTI",[d.eskalasi?d.diminta:"",...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
             fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);txt(s,short(value,165),x+0.28,y+0.26,w-0.48,0.73,12,"333333");});
           });
         }
