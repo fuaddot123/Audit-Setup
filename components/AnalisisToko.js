@@ -169,6 +169,7 @@ export const OPSI_TIRU = [
 export const STATUS_HIPOTESIS = [
   ["belum", "Belum diuji"],
   ["didukung", "Didukung"],
+  ["sebagian", "Didukung sebagian"],
   ["gugur", "Gugur"],
 ];
 
@@ -181,19 +182,24 @@ export const LANGKAH = [
   },
   {
     id: "wawancara",
-    label: "2. Wawancara & Uji Dugaan",
+    label: "2. Pendalaman & Uji Bukti",
     ringkas: "Wawancara berkode 10–15 menit, rumuskan dugaan penyebab, dan uji dengan bukti pendukung maupun penggugur.",
   },
   {
+    id: "insight",
+    label: "3. Insight Wawancara",
+    ringkas: "Catat informasi aktual dari tim toko, tanpa wajib terkait temuan audit. Bagian ini opsional.",
+  },
+  {
     id: "kesimpulan",
-    label: "3. Rencana & Kesimpulan",
+    label: "4. Tindak Lanjut & Executive Insight",
     ringkas: "Susun rencana uji lapangan, tarik kesimpulan tervalidasi, dan konfirmasi ringkasan untuk bos.",
   },
 ];
 
 export const POLA_PIKIR = [
   ["Temuan adalah gejala, bukan akar masalah", "Angka mismatch atau kas minus menunjukkan apa yang terjadi; tugas analisis adalah menemukan alur kerja yang menyebabkannya."],
-  ["Triangulasi minimal dua sumber", "Gabungkan angka laporan, pengamatan fisik, dan wawancara. Satu sumber saja wajib diberi label Dugaan."],
+  ["Triangulasi minimal dua sumber", "Gabungkan angka laporan, pengamatan fisik, dan wawancara. Bukti langsung yang memadai dapat menetapkan fakta; akar penyebab memerlukan bukti yang relevan."],
   ["Uji dugaan dengan bukti penggugur", "Jangan hanya mencari bukti yang membenarkan dugaan awal; cari juga tanda yang bisa menggugurkannya."],
   ["Tanyakan kejadian nyata", "Meminta cerita kejadian terakhir jauh lebih akurat daripada menanyakan apakah tim patuh SOP."],
   ["Fokus pada proses, bukan watak orang", "Catat perilaku atau alur kerja yang terlihat, hindari label sifat pribadi."],
@@ -208,7 +214,7 @@ export const EMPAT_LAPIS = [
 
 export const STANDAR = [
   "Pisahkan Fakta (ada bukti/data terverifikasi) dan Dugaan (kesimpulan sementara auditor).",
-  "Minimal dua sumber independen sebelum menyimpulkan pola kerja sebagai Fakta.",
+  "Gunakan bukti yang memadai untuk setiap kesimpulan; triangulasi jika diperlukan.",
   "Wawancara dicatat dengan kode (Leader, Sales A, Sales B), bukan nama asli.",
   "Setiap hipotesis mencantumkan indikator jika benar dan jika salah untuk mencegah bias konfirmasi.",
   "Ukuran keberhasilan rencana uji ditetapkan sebelum penerapan dimulai.",
@@ -244,6 +250,7 @@ export function freshAnalisis() {
     fakta: [],
     pola: "",
     wawancara: [],
+    insightWawancara: [],
     hipotesis: [],
     kebiasaan: [],
     rencana: { dipilih: "", pendamping: "", durasi: "", ukuran: "" },
@@ -274,6 +281,7 @@ export function normalizeAnalisis(raw) {
     pemantik: { ...f.pemantik, ...(raw.pemantik || {}) },
     rencana: { ...f.rencana, ...(raw.rencana || {}) },
     fakta: Array.isArray(raw.fakta) ? raw.fakta : [],
+    insightWawancara: Array.isArray(raw.insightWawancara) ? raw.insightWawancara : [],
     wawancara: Array.isArray(raw.wawancara) ? raw.wawancara : [],
     hipotesis: Array.isArray(raw.hipotesis) ? raw.hipotesis : [],
     kebiasaan: Array.isArray(raw.kebiasaan) ? raw.kebiasaan : [],
@@ -359,6 +367,14 @@ export function buatRingkasan({ data, namaCabang, periode, namaAcuan }) {
     tema.forEach((t) => L.push(`- ${t.tema} (${t.orang} orang)`));
   }
 
+  const insight = d.insightWawancara.filter(x => x.laporan && x.ringkasan?.trim());
+  if (insight.length) {
+    L.push("", "INSIGHT WAWANCARA (TERPISAH DARI TEMUAN AUDIT)");
+    insight.forEach(x => {
+      L.push(`- [${x.jenis || "Informasi"}] ${x.ringkasan.trim()} — ${x.validasi || "Disampaikan narasumber"}`);
+      if (x.divisi) L.push(`  Divisi tujuan: ${x.divisi}`);
+    });
+  }
   const hip = d.hipotesis.filter((h) => h.teks && h.teks.trim());
   if (hip.length) {
     L.push("", "HIPOTESIS DAN HASIL UJI");
@@ -647,7 +663,7 @@ export default function AnalisisToko({ profile }) {
 
   async function simpan() {
     if (!canEdit || loadingEntry || saving) return;
-    if (data.dikonfirmasi && (!data.kesimpulan.trim() || !data.fakta.some(f => f.isi?.trim()))) { setError("Isi minimal satu catatan fakta/dugaan dan kesimpulan sebelum konfirmasi."); return; }
+    if (data.dikonfirmasi && (!data.kesimpulan.trim() || !(data.fakta.some(f => f.isi?.trim()) || data.insightWawancara.some(x=>x.ringkasan?.trim())))) { setError("Isi minimal satu catatan audit atau insight wawancara dan kesimpulan sebelum konfirmasi."); return; }
     setSaving(true);
     setError(null);
     try {
@@ -936,7 +952,7 @@ export default function AnalisisToko({ profile }) {
       <div style={kartu}>
         <div style={judulKartu}>Uji Dugaan Penyebab ({data.hipotesis.length})</div>
         <div style={{ ...kecil, marginBottom: 8 }}>
-          Rumuskan 1–3 dugaan penyebab alur kerja, lalu tetapkan bukti apa yang mendukung dan apa yang menggugurkannya.
+          Gunakan berita acara, laporan SOP, observasi atau wawancara yang sudah tersedia untuk menilai dugaan. Tidak perlu mengulang audit. Bedakan hasil uji penyebab dari monitoring perbaikan.
         </div>
         {data.hipotesis.map((h, i) => (
           <details key={h.id} style={{ borderTop: "1px solid var(--border)", padding: "10px 0" }}><summary style={{cursor:"pointer"}}>{h.teks||"Dugaan baru"} · {h.status}</summary>
@@ -1013,7 +1029,7 @@ export default function AnalisisToko({ profile }) {
         <div style={judulKartu}>Kesimpulan Auditor</div>
         {data.keyakinan === "fakta" && sumberAktif.length < 2 && (
           <div style={{ fontSize: 12, color: "#b8860b", background: "#F4B74022", padding: "8px 10px", borderRadius: 8, marginBottom: 8 }}>
-            Pengingat standar triangulasi: baru tercatat {sumberAktif.length} jenis sumber bukti. Pastikan kesimpulan berstatus <b>Fakta</b> didukung minimal dua sumber independen (data, pengamatan, atau wawancara).
+            Pengingat standar triangulasi: baru tercatat {sumberAktif.length} jenis sumber bukti. Pastikan bukti langsung memadai untuk kesimpulan berstatus <b>Fakta</b>; gunakan triangulasi jika diperlukan.
           </div>
         )}
         <Field label="Kesimpulan auditor (fokus pada perilaku & alur kerja yang terlihat)" style={{ marginBottom: 8 }}>
@@ -1021,7 +1037,7 @@ export default function AnalisisToko({ profile }) {
         </Field>
         <div style={{ display: "grid", gridTemplateColumns: "230px 1fr", gap: 10 }}>
           <Field label="Tingkat keyakinan">
-            <Pilih value={data.keyakinan} disabled={!canEdit} onChange={(v) => set("keyakinan", v)} opsi={[["fakta", "Fakta (>= 2 sumber bukti)"], ["dugaan", "Dugaan (butuh uji lanjut)"]]} />
+            <Pilih value={data.keyakinan} disabled={!canEdit} onChange={(v) => set("keyakinan", v)} opsi={[["fakta", "Fakta (bukti memadai)"], ["dugaan", "Dugaan (butuh uji lanjut)"]]} />
           </Field>
           <Field label="Eskalasi Manajemen (opsional)"><label><input type="checkbox" checked={data.eskalasi} disabled={!canEdit} onChange={e=>set("eskalasi",e.target.checked)}/> Memerlukan perhatian manajemen</label>{data.eskalasi&&<>
             <Teks value={data.diminta} disabled={!canEdit} placeholder="mis. Persetujuan reimburse kas kecil minus & aturan wajib scan SN" onChange={(v) => set("diminta", v)} /></>}
@@ -1047,12 +1063,12 @@ export default function AnalisisToko({ profile }) {
 
       <div style={kartu}>
         <div style={judulKartu}>Dokumentasi Analisis (Lengkap)</div>
-        <div style={{ ...kecil, marginBottom: 8 }}>Kode dan jawaban mentah wawancara otomatis disembunyikan. Hanya tema yang disebut lebih dari satu orang yang ditampilkan.</div>
+        <div style={{ ...kecil, marginBottom: 8 }}>Kode dan jawaban mentah wawancara otomatis disembunyikan. Tema wawancara terarah yang disebut lebih dari satu orang serta ringkasan insight anonim yang dipilih auditor ditampilkan.</div>
         <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: 12.5, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 12, margin: 0 }}>{ringkasan}</pre>
         <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn-ghost" onClick={salinRingkasan}>{disalin ? "Tersalin ✓" : "Salin teks"}</button>
           <label style={{ fontSize: 13, display: "flex", gap: 6, alignItems: "center", fontWeight: 500 }}>
-            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit || (!data.dikonfirmasi && (!data.kesimpulan.trim() || !data.fakta.some(f=>f.isi?.trim())))} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
+            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit || (!data.dikonfirmasi && (!data.kesimpulan.trim() || !(data.fakta.some(f=>f.isi?.trim()) || data.insightWawancara.some(x=>x.ringkasan?.trim()))))} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
             Sudah saya periksa dan konfirmasi sebagai auditor (simpan untuk export)
           </label>
         </div>
@@ -1060,8 +1076,38 @@ export default function AnalisisToko({ profile }) {
     </>
   );
 
-  const selesai = [data.fakta.some(f=>f.isi?.trim()), data.wawancara.some(w=>Object.values(w.jawaban||{}).some(j=>j?.teks?.trim())) || data.hipotesis.some(h=>h.teks?.trim()), !!data.kesimpulan.trim()];
-  const panel = { temuan: panelTemuan, wawancara: panelWawancara, kesimpulan: panelKesimpulan }[langkah];
+  const panelInsight = (
+    <>
+      <div style={kartu}>
+        <div style={judulKartu}>Insight Wawancara</div>
+        <div style={kecil}>Opsional. Catat informasi positif maupun negatif sesuai hasil wawancara aktual. Tidak memengaruhi skor SOP dan tidak wajib terkait temuan audit.</div>
+        <details style={{marginTop:10}}><summary>Pertanyaan terbuka (opsional)</summary>
+          <p>Apa yang berjalan baik dalam pekerjaan sehari-hari?</p><p>Apa yang perlu ditingkatkan, jika ada?</p><p>Dukungan atau ide apa yang ingin disampaikan?</p>
+        </details>
+      </div>
+      {data.insightWawancara.map((x,i) => {
+        const edit = (k,v) => ubahItem("insightWawancara",x.id,{[k]:v});
+        return <div key={x.id} style={kartu}>
+          <div style={judulKartu}>Insight {i+1}</div>
+          <Field label="Jenis insight"><Pilih value={x.jenis} disabled={!canEdit} onChange={v=>edit("jenis",v)} opsi={[["","Pilih jenis"],...["Hambatan","Aspirasi","Usulan","Praktik positif","Kebutuhan","Informasi lainnya"].map(v=>[v,v])]}/></Field>
+          <Field label="Peran narasumber (tanpa nama)"><Pilih value={x.peran} disabled={!canEdit} onChange={v=>edit("peran",v)} opsi={[["","Pilih peran"],...["Sales","Leader","Admin","Teknisi","Tim toko","Lainnya"].map(v=>[v,v])]}/></Field>
+          <Field label="Ringkasan informasi anonim"><Teks rows={4} value={x.ringkasan} disabled={!canEdit} onChange={v=>edit("ringkasan",v)} placeholder="Catat informasi aktual tanpa nama atau rincian yang mengidentifikasi narasumber."/></Field>
+          <Field label="Status validasi"><Pilih value={x.validasi} disabled={!canEdit} onChange={v=>edit("validasi",v)} opsi={["Disampaikan narasumber","Didukung beberapa narasumber","Terverifikasi","Tidak terkonfirmasi"].map(v=>[v,v])}/></Field>
+          <details><summary>Pendalaman & tindak lanjut (opsional)</summary>
+            {[["dampak","Dampak yang disampaikan"],["bukti","Dasar validasi (anonim)"],["rekomendasi","Rekomendasi auditor"],["divisi","Divisi tujuan"],["pic","PIC usulan"],["target","Target"],["penyelesaian","Bukti penyelesaian (anonim)"]].map(([k,label])=><Field key={k} label={label}><Teks rows={2} value={x[k]} disabled={!canEdit} onChange={v=>edit(k,v)}/></Field>)}
+            <Field label="Status tindak lanjut"><Pilih value={x.tindakLanjut} disabled={!canEdit} onChange={v=>edit("tindakLanjut",v)} opsi={["Tidak diperlukan","Belum ditetapkan","Menunggu tindak lanjut","Dalam proses","Selesai"].map(v=>[v,v])}/></Field>
+          </details>
+          <label style={{display:"block",marginTop:10}}><input type="checkbox" checked={!!x.laporan} disabled={!canEdit} onChange={e=>edit("laporan",e.target.checked)}/> Sertakan ringkasan anonim dalam dokumentasi</label>
+          <div style={kecil}>Jangan simpan informasi sensitif atau identitas pribadi di sini. Hak akses database mengikuti sistem lama.</div>
+          {canEdit && <button className="btn-ghost" onClick={()=>{if(window.confirm("Hapus insight ini?"))hapusItem("insightWawancara",x.id);}}>Hapus insight</button>}
+        </div>;
+      })}
+      {canEdit && <button className="btn" onClick={()=>ubah(d=>({...d,insightWawancara:[...d.insightWawancara,{id:uid(),jenis:"",peran:"",ringkasan:"",validasi:"Disampaikan narasumber",dampak:"",bukti:"",rekomendasi:"",divisi:"",pic:"",target:"",penyelesaian:"",tindakLanjut:"Belum ditetapkan",laporan:false}]}))}>+ Tambah insight</button>}
+    </>
+  );
+
+  const selesai = [data.fakta.some(f=>f.isi?.trim()), data.wawancara.some(w=>Object.values(w.jawaban||{}).some(j=>j?.teks?.trim())) || data.hipotesis.some(h=>h.teks?.trim()), data.insightWawancara.some(x=>x.ringkasan?.trim()), !!data.kesimpulan.trim()];
+  const panel = { temuan: panelTemuan, wawancara: panelWawancara, insight: panelInsight, kesimpulan: panelKesimpulan }[langkah];
 
   return (
     <div style={{ flex: 1 }}>
