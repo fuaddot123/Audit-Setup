@@ -4,7 +4,7 @@ import { calcWeightedFromRecord, CATS, CONDITION_ITEMS, isLegacyChecklistRecord,
 import { kesehatanStatusInfo, serviceStatusInfo, laptopStatusInfo } from "../lib/stokConfig";
 import { INVENTARIS_CATEGORIES } from "./AuditInventaris";
 import { bentukPerItem, statusKategori } from "../lib/format-ba";
-import { buatRingkasan } from "./AnalisisToko";
+import { normalizeAnalisis } from "./AnalisisToko";
 import BranchMultiSelect from "./BranchMultiSelect";
 import { sortBranches } from "../lib/branchOrder";
 import { kpiItemsFor, calcKPI, totalKpiInfo } from "../lib/kpiConfig";
@@ -2256,62 +2256,40 @@ export default function LaporanBulanan({ profile }) {
         s.addText(eksekutif, { x: 2.7, y: 7.0, w: 9.6, h: 0.5, fontSize: 8.7, color: "E4DCFF", valign: "middle", margin: 0 });
       }
 
-      // ── Analisis Toko: ringkasan manajemen, tanpa jawaban wawancara mentah ──
+      // ── Analisis Toko: executive digest (2 cabang per slide) ──
       {
-        const summaries = branches.map((b) => {
-          const entries = analisisByBranch[b.id] || [];
-          const confirmed = entries.filter((r) => r.data?.dikonfirmasi === true);
-          return { branch: b, entries, confirmed };
+        const summaries = branches.map(branch => {
+          const entries = analisisByBranch[branch.id] || [];
+          const confirmed = entries.filter(r => r.data?.dikonfirmasi === true);
+          return { branch, entries, confirmed };
         });
-        // Rekap juga menampilkan cabang yang belum punya analisis atau belum final.
-        for (let offset = 0; offset < summaries.length; offset += 15) {
-          const s = newSlide();
-          addHeader(s, "ANALISIS TOKO | REKAP");
-          s.addText("Status Analisis Toko", { x: 0.45, y: 0.8, w: 12.3, h: 0.45, fontSize: 25, bold: true, color: PURPLE, margin: 0 });
-          s.addText(`${summaries.filter((x) => x.confirmed.length).length} dari ${summaries.length} cabang memiliki analisis terkonfirmasi`, { x: 0.45, y: 1.3, w: 12.3, h: 0.35, fontSize: 14, color: GREY, margin: 0 });
-          summaries.slice(offset, offset + 15).forEach((x, i) => {
-            const y = 1.85 + i * 0.32;
-            const status = x.confirmed.length ? `${x.confirmed.length} terkonfirmasi` : x.entries.length ? "Belum dikonfirmasi" : "Belum ada analisis";
-            s.addShape(pptx.ShapeType.rect, { x: 0.45, y, w: 12.35, h: 0.30, line: { color: "FFFFFF", transparency: 100 }, fill: { color: i % 2 ? "F1EDF7" : "FAF9FC" } });
-            s.addText(x.branch.name, { x: 0.6, y, w: 7.5, h: 0.30, fontSize: 12, color: PURPLE, margin: 0 });
-            s.addText(status, { x: 8.2, y, w: 4.4, h: 0.30, fontSize: 12, bold: true, color: x.confirmed.length ? GREEN : x.entries.length ? AMBER : GREY, margin: 0 });
+        const active = summaries.filter(x => x.confirmed.length);
+        const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
+        const short = (v, n) => { const t = clean(v); if (!t) return "Belum dicatat"; if (t.length <= n) return t; const cut = t.slice(0,n-1); return (cut.lastIndexOf(" ") > n*0.65 ? cut.slice(0,cut.lastIndexOf(" ")) : cut) + "…"; };
+        const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
+        const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
+        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
+        for(let offset=0;offset<summaries.length;offset+=15){
+          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang.");
+          const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
+          metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
+          summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,short(v.branch.name,38),x+0.12,y+0.08,3.78,0.25,13,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
+        }
+        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
+        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
+        for(let i=0;i<cards.length;i+=2){
+          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${Math.floor(i/2)+1}/${Math.ceil(cards.length/2)} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
+          cards.slice(i,i+2).forEach((v,j)=>{
+            const x=0.45+j*6.27,w=6.12,d=v.d;
+            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA");rect(s,x,1.8,w,0.72,PURPLE);
+            txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
+            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
+            const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
+            const f=facts.find(f=>f.menonjol)||facts[0];
+            const fields=[["BUKTI UTAMA",f?`${f.isi}${f.sumber?" ("+f.sumber+")":""}`:"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`].filter(Boolean).join(" · "),PURPLE],["DUKUNGAN PUSAT / BATAS BUKTI",[d.diminta,...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
+            fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);txt(s,short(value,165),x+0.28,y+0.26,w-0.48,0.73,12,"333333");});
           });
         }
-        // Bungkus teks dan paginasi supaya ringkasan panjang tidak dipotong.
-        function wrapAnalisis(text, width = 90) {
-          return String(text).split("\n").flatMap((line) => {
-            if (!line.trim()) return [""];
-            const result = [];
-            let current = "";
-            for (const word of line.trim().split(/\s+/)) {
-              if (current && current.length + word.length + 1 > width) { result.push(current); current = ""; }
-              let rest = word;
-              while (rest.length > width) { if (current) { result.push(current); current = ""; } result.push(rest.slice(0, width)); rest = rest.slice(width); }
-              if (rest) current += (current ? " " : "") + rest;
-            }
-            if (current) result.push(current);
-            return result;
-          });
-        }
-        summaries.forEach(({ branch, confirmed }) => {
-          confirmed.forEach((entry, index) => {
-            const namaAcuan = allBr.find((b) => String(b.id) === String(entry.data?.acuanId))?.name || "";
-            const summary = buatRingkasan({ data: entry.data, namaCabang: branch.name, periode: periodeLabel(period), namaAcuan });
-            const lines = wrapAnalisis(summary.split("\n").slice(1).join("\n"));
-            const pageSize = 17;
-            const pageCount = Math.max(1, Math.ceil(lines.length / pageSize));
-            for (let page = 0; page < pageCount; page++) {
-              const s = newSlide();
-              addHeader(s, "ANALISIS TOKO | DETAIL");
-              s.addText(branch.name, { x: 0.45, y: 0.8, w: 12.3, h: 0.48, fontSize: 26, bold: true, color: PURPLE, margin: 0 });
-              s.addText(`Terkonfirmasi auditor  |  Catatan ${index + 1}/${confirmed.length}  |  Bagian ${page + 1}/${pageCount}`, { x: 0.45, y: 1.34, w: 12.3, h: 0.32, fontSize: 12, color: GREEN, margin: 0 });
-              lines.slice(page * pageSize, (page + 1) * pageSize).forEach((line, i) => {
-                const heading = line.length > 0 && line === line.toUpperCase() && /[A-Z]/.test(line);
-                s.addText(line, { x: 0.55, y: 1.85 + i * 0.28, w: 12.1, h: 0.28, fontSize: 13, bold: heading, color: heading ? PURPLE : "333333", margin: 0, valign: "mid" });
-              });
-            }
-          });
-        });
       }
 
       // ── Terima kasih ──
