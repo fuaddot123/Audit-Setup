@@ -831,7 +831,9 @@ export default function LaporanBulanan({ profile }) {
         slide.addText(tag, { x: 0.4, y: 0, w: 7, h: 0.55, fontSize: 13, bold: true, color: WHITE, valign: "middle", margin: 0 });
         slide.addText(periodeLabel(period), { x: 7.5, y: 0, w: 3.0, h: 0.55, fontSize: 11, color: GOLD, align: "right", valign: "middle", margin: 0 });
         slide.addShape(pptx.ShapeType.rect, { x: 10.65, y: 0.13, w: 0.014, h: 0.3, fill: { color: "6b5f96" } });
-        addLogo(slide, 10.9, 0.1);
+        // Logo kompak agar tidak melewati tinggi header.
+        slide.addText("KLA", { x: 10.9, y: 0.04, w: 1.9, h: 0.28, align: "right", fontSize: 18, bold: true, color: GOLD, margin: 0, valign: "middle" });
+        slide.addText("COMPUTER", { x: 10.9, y: 0.33, w: 1.9, h: 0.16, align: "right", fontSize: 8, bold: true, color: WHITE, charSpacing: 1, margin: 0, valign: "middle" });
       }
 
       function shortMonth(p) {
@@ -2138,6 +2140,119 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
+      // ── Analisis Toko: executive digest per cabang + halaman lanjutan ──
+      {
+        const summaries = branches.map(branch => {
+          const entries = analisisByBranch[branch.id] || [];
+          const confirmed = entries.filter(r => r.data?.dikonfirmasi === true);
+          return { branch, entries, confirmed };
+        });
+        const active = summaries.filter(x => x.confirmed.length);
+        const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
+        const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
+        const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
+        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
+        for(let offset=0;offset<summaries.length;offset+=15){
+          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang. | Export AT-20261210-R2");
+          const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
+          metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
+          summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,v.branch.name,x+0.12,y+0.08,3.78,0.28,11,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
+        }
+        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
+        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
+        // Jangan potong narasi dengan batas karakter. Bungkus per kata dan
+        // pecah ke halaman lanjutan berdasarkan jumlah baris yang muat.
+        const digestFont = 15, lineH = 0.28, textW = 11.65;
+        const wrapCtx = document.createElement("canvas").getContext("2d");
+        if (wrapCtx) wrapCtx.font = `${digestFont * 96 / 72}px Arial`;
+        const fits = t => wrapCtx
+          ? wrapCtx.measureText(t).width <= textW * 96 * 0.85
+          : Array.from(t).length <= 80;
+        function wrapDigest(value) {
+          const lines = [];
+          String(value ?? "").replace(/\r\n?/g, "\n").split("\n").forEach(paragraph => {
+            let line = "";
+            const words = paragraph.trim().split(/\s+/).filter(Boolean);
+            if (!words.length) { lines.push(""); return; }
+            for (let word of words) {
+              if (line && fits(`${line} ${word}`)) { line += ` ${word}`; continue; }
+              if (line) { lines.push(line); line = ""; }
+              // Token panjang (mis. serial number) juga tidak dibuang.
+              if (!fits(word)) {
+                let part = "";
+                for (const ch of Array.from(word)) {
+                  if (part && !fits(part + ch)) { lines.push(part); part = ""; }
+                  part += ch;
+                }
+                line = part;
+              } else line = word;
+            }
+            if (line) lines.push(line);
+          });
+          return lines;
+        }
+        const bulletLines = items => items.filter(x => clean(x)).map(x => `• ${String(x).trim()}`).join("\n");
+        const labeled = (label, value) => clean(value) ? `${label}: ${String(value).trim()}` : "";
+        const joinLines = items => items.filter(x => clean(x)).join("\n");
+        const pageTop = 1.92, pageBottom = 6.82, cardPad = 0.14, labelH = 0.25, gap = 0.12;
+        const blockFixed = cardPad * 2 + labelH + 0.06;
+        function paginateDigest(fields) {
+          const pages = [[]];
+          let y = pageTop;
+          fields.forEach(([label, value, color]) => {
+            const lines = wrapDigest(clean(value) ? value : "Belum dicatat");
+            let cursor = 0;
+            while (cursor < lines.length) {
+              const capacity = Math.floor((pageBottom - y - blockFixed + 1e-8) / lineH);
+              if (capacity < 1) { pages.push([]); y = pageTop; continue; }
+              const part = lines.slice(cursor, cursor + capacity);
+              const h = blockFixed + part.length * lineH;
+              pages[pages.length - 1].push({ label: cursor ? `${label} (LANJUTAN)` : label, color, lines: part, y, h });
+              cursor += part.length;
+              y += h + gap;
+            }
+          });
+          return pages;
+        }
+        cards.forEach(v => {
+          const d = v.d;
+          const facts = d.fakta.filter(f => f?.kepastian !== "dugaan" && clean(f?.isi));
+          const chosen = d.versiWorkspace >= 3 ? facts.filter(f => f.ppt) : facts.filter(f => f.menonjol);
+          const evidence = chosen.length ? bulletLines(chosen.map(f => f.isi)) : d.versiWorkspace >= 3
+            ? (facts.length ? "Belum ada fakta dipilih untuk PPT — centang Masukkan ke PPT pada modul Analisis Toko." : "Belum ada fakta tercatat")
+            : (facts[0]?.isi || "Belum ada fakta tercatat");
+          const plan = d.rencana || {};
+          const mainPlan = joinLines([plan.dipilih, labeled("PIC", plan.pendamping), clean(plan.durasi) ? `Durasi: ${plan.durasi} minggu` : "", labeled("Ukuran keberhasilan", plan.ukuran)]);
+          const additional = d.rencanaTambahan.filter(r => r && [r.dipilih,r.pendamping,r.durasi,r.ukuran].some(x => clean(x))).map((r,i) => joinLines([`${i+1}. ${clean(r.dipilih) || "Rekomendasi"}`, labeled("PIC",r.pendamping), labeled("Target evaluasi",r.durasi), labeled("Indikator keberhasilan",r.ukuran)]));
+          const fields = [["BUKTI UTAMA", evidence, GREEN]];
+          if (clean(d.pptRingkas) && clean(d.pptRingkas) !== clean(d.kesimpulan)) fields.push(["RINGKASAN KHUSUS PPT", d.pptRingkas, PURPLE]);
+          fields.push(["KESIMPULAN AUDITOR", d.kesimpulan || d.pptRingkas, PURPLE]);
+          fields.push(["TINDAK LANJUT", mainPlan, PURPLE]);
+          if (additional.length) fields.push(["REKOMENDASI TAMBAHAN", additional.join("\n\n"), PURPLE]);
+          // Hanya ringkasan anonim yang dipilih auditor untuk dokumentasi;
+          // jangan ekspor identitas/peran, bukti mentah, atau catatan wawancara lain.
+          const insights = (d.insightWawancara || []).filter(x => x?.laporan === true && clean(x.ringkasan));
+          if (insights.length) fields.push(["INSIGHT WAWANCARA — TERPISAH DARI TEMUAN AUDIT", bulletLines(insights.map(x => `[${clean(x.jenis) || "Informasi"}] ${x.ringkasan} — Validasi: ${clean(x.validasi) || "Disampaikan narasumber"}${clean(x.divisi) ? ` | Divisi tujuan: ${x.divisi}` : ""}`)), GREEN]);
+          fields.push(["ESKALASI MANAJEMEN", d.eskalasi ? (d.diminta || "Eskalasi ditandai; dukungan belum dirinci") : "Tidak ditandai untuk eskalasi", AMBER]);
+          fields.push(["BATAS BUKTI", bulletLines(d.belumDiketahui), AMBER]);
+          const pages = paginateDigest(fields);
+          pages.forEach((blocks, i) => {
+            const s = base("ANALISIS TOKO | EXECUTIVE DIGEST", v.branch.name,
+              `Analisis & Tindak Lanjut · Halaman ${i+1}/${pages.length} · ${d.keyakinan === "fakta" ? "Fakta" : "Dugaan"} · ${v.confirmed.length} catatan final (terbaru ditampilkan)`);
+            blocks.forEach(block => {
+              const x = 0.45, w = 12.43;
+              rect(s,x,block.y,w,block.h,WHITE,"E1DDEA");
+              rect(s,x,block.y,0.055,block.h,block.color);
+              txt(s,block.label,x+0.19,block.y+cardPad,w-0.38,labelH,11,block.color,true);
+              block.lines.forEach((line,j) => {
+                if (!line) return;
+                s.addText(line,{x:x+0.19,y:block.y+cardPad+labelH+0.06+j*lineH,w:textW,h:lineH,fontFace:"Arial",fontSize:digestFont,color:"333333",margin:0,valign:"middle",wrap:false});
+              });
+            });
+          });
+        });
+      }
+
       // ── Kesimpulan & Rekomendasi Audit ──
       {
         const s = newSlide();
@@ -2256,43 +2371,6 @@ export default function LaporanBulanan({ profile }) {
         s.addText(eksekutif, { x: 2.7, y: 7.0, w: 9.6, h: 0.5, fontSize: 8.7, color: "E4DCFF", valign: "middle", margin: 0 });
       }
 
-      // ── Analisis Toko: executive digest (2 cabang per slide) ──
-      {
-        const summaries = branches.map(branch => {
-          const entries = analisisByBranch[branch.id] || [];
-          const confirmed = entries.filter(r => r.data?.dikonfirmasi === true);
-          return { branch, entries, confirmed };
-        });
-        const active = summaries.filter(x => x.confirmed.length);
-        const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
-        const short = (v, n) => { const t = clean(v); if (!t) return "Belum dicatat"; if (t.length <= n) return t; const cut = t.slice(0,n-1); return (cut.lastIndexOf(" ") > n*0.65 ? cut.slice(0,cut.lastIndexOf(" ")) : cut) + "…"; };
-        const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
-        const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
-        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
-        for(let offset=0;offset<summaries.length;offset+=15){
-          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang.");
-          const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
-          metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
-          summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,short(v.branch.name,38),x+0.12,y+0.08,3.78,0.25,13,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
-        }
-        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
-        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
-        for(let i=0;i<cards.length;i+=2){
-          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${Math.floor(i/2)+1}/${Math.ceil(cards.length/2)} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
-          cards.slice(i,i+2).forEach((v,j)=>{
-            const x=0.45+j*6.27,w=6.12,d=v.d;
-            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA");rect(s,x,1.8,w,0.72,PURPLE);
-            txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
-            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
-            const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
-            const chosen=d.versiWorkspace>=3?facts.filter(f=>f.ppt):facts.filter(f=>f.menonjol);
-            const f=chosen.length?chosen.map(f=>f.isi).join(" · "):d.versiWorkspace>=3?"Belum ada fakta dipilih untuk PPT":facts[0]?.isi;
-            const fields=[["BUKTI UTAMA",f||"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.pptRingkas||d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`,...d.rencanaTambahan.map(r=>r.dipilih)].filter(Boolean).join(" · "),PURPLE],["ESKALASI / BATAS BUKTI",[d.eskalasi?d.diminta:"",...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
-            fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);txt(s,short(value,165),x+0.28,y+0.26,w-0.48,0.73,12,"333333");});
-          });
-        }
-      }
-
       // ── Terima kasih ──
       {
         const s = newSlide();
@@ -2348,7 +2426,7 @@ export default function LaporanBulanan({ profile }) {
       });
 
       setProgress("Menyimpan file\u2026");
-      await pptx.writeFile({ fileName: `Laporan_Audit_${periodeLabel(period).replace(/\s+/g, "_")}.pptx` });
+      await pptx.writeFile({ fileName: `Laporan_Audit_${periodeLabel(period).replace(/\s+/g, "_")}_AT-R2.pptx` });
       setDone(true);
     } catch (err) {
       setError("Gagal membuat laporan: " + err.message);
