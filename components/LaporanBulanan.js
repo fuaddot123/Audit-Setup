@@ -2153,31 +2153,34 @@ export default function LaporanBulanan({ profile }) {
         const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
         const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
         for(let offset=0;offset<summaries.length;offset+=15){
-          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang. | Export AT-20261210-R2");
+          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang. | Export AT-20261210-R3");
           const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
           metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
           summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,v.branch.name,x+0.12,y+0.08,3.78,0.28,11,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
         }
         // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
         const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
-        // Jangan potong narasi dengan batas karakter. Bungkus per kata dan
-        // pecah ke halaman lanjutan berdasarkan jumlah baris yang muat.
-        const digestFont = 15, lineH = 0.28, textW = 11.65;
+        // R3: ukur baris berdasarkan lebar kolom, tanpa pemotongan karakter.
+        // Coba beberapa ukuran dan layout, lalu pilih yang membutuhkan halaman paling sedikit.
         const wrapCtx = document.createElement("canvas").getContext("2d");
-        if (wrapCtx) wrapCtx.font = `${digestFont * 96 / 72}px Arial`;
-        const fits = t => wrapCtx
-          ? wrapCtx.measureText(t).width <= textW * 96 * 0.85
-          : Array.from(t).length <= 80;
-        function wrapDigest(value) {
+        const bulletLines = items => items.filter(x => clean(x)).map(x => `• ${String(x).trim()}`).join("\n");
+        const labeled = (label, value) => clean(value) ? `${label}: ${String(value).trim()}` : "";
+        const joinLines = items => items.filter(x => clean(x)).join("\n");
+        const digestLeft = 0.45, digestWidth = 12.43, colGap = 0.18;
+        const pageTop = 2.09, pageBottom = 6.85, pad = 0.12, gap = 0.09;
+        const labelH = 0.20, fixedH = pad * 2 + labelH + 0.04;
+        function wrapDigest(value, font, width) {
+          if (wrapCtx) wrapCtx.font = `${font * 96 / 72}px Arial`;
+          const fits = t => wrapCtx ? wrapCtx.measureText(t).width <= width * 96 * 0.90
+            : Array.from(t).length <= Math.floor(width * 72 / (font * 0.65));
           const lines = [];
           String(value ?? "").replace(/\r\n?/g, "\n").split("\n").forEach(paragraph => {
             let line = "";
             const words = paragraph.trim().split(/\s+/).filter(Boolean);
-            if (!words.length) { lines.push(""); return; }
-            for (let word of words) {
+            if (!words.length) { if (lines.length && lines[lines.length-1] !== "") lines.push(""); return; }
+            for (const word of words) {
               if (line && fits(`${line} ${word}`)) { line += ` ${word}`; continue; }
               if (line) { lines.push(line); line = ""; }
-              // Token panjang (mis. serial number) juga tidak dibuang.
               if (!fits(word)) {
                 let part = "";
                 for (const ch of Array.from(word)) {
@@ -2189,30 +2192,44 @@ export default function LaporanBulanan({ profile }) {
             }
             if (line) lines.push(line);
           });
+          while (lines[lines.length-1] === "") lines.pop();
           return lines;
         }
-        const bulletLines = items => items.filter(x => clean(x)).map(x => `• ${String(x).trim()}`).join("\n");
-        const labeled = (label, value) => clean(value) ? `${label}: ${String(value).trim()}` : "";
-        const joinLines = items => items.filter(x => clean(x)).join("\n");
-        const pageTop = 1.92, pageBottom = 6.82, cardPad = 0.14, labelH = 0.25, gap = 0.12;
-        const blockFixed = cardPad * 2 + labelH + 0.06;
-        function paginateDigest(fields) {
-          const pages = [[]];
-          let y = pageTop;
-          fields.forEach(([label, value, color]) => {
-            const lines = wrapDigest(clean(value) ? value : "Belum dicatat");
+        function paginateDigest(fields, font, cols) {
+          const w = (digestWidth - (cols - 1) * colGap) / cols;
+          const textW = w - 0.42, lineH = (font + 3) / 72;
+          const maxLines = Math.floor((pageBottom-pageTop-fixedH)/lineH);
+          const pages = [[]]; let col = 0, y = pageTop;
+          function nextColumn() { if (++col === cols) { col = 0; pages.push([]); } y = pageTop; }
+          for (const [label,value,color] of fields) {
+            const lines = wrapDigest(value,font,textW);
             let cursor = 0;
             while (cursor < lines.length) {
-              const capacity = Math.floor((pageBottom - y - blockFixed + 1e-8) / lineH);
-              if (capacity < 1) { pages.push([]); y = pageTop; continue; }
-              const part = lines.slice(cursor, cursor + capacity);
-              const h = blockFixed + part.length * lineH;
-              pages[pages.length - 1].push({ label: cursor ? `${label} (LANJUTAN)` : label, color, lines: part, y, h });
-              cursor += part.length;
-              y += h + gap;
+              const cap = Math.floor((pageBottom-y-fixedH+1e-8)/lineH);
+              const remaining = lines.length-cursor;
+              // Pertahankan blok pendek utuh dan hindari lanjutan satu baris jika memungkinkan.
+              if (cap < 1 || (y > pageTop && (cap < 2 || (remaining <= maxLines && remaining > cap && remaining <= 5)))) { nextColumn(); continue; }
+              let take = Math.min(cap,remaining);
+              if (remaining-take === 1 && take > 2) take--;
+              const part = lines.slice(cursor,cursor+take), h = fixedH+part.length*lineH;
+              pages[pages.length-1].push({label:cursor ? `${label} (LANJUTAN)` : label,color,lines:part,x:digestLeft+col*(w+colGap),y,w,h,textW,lineH});
+              cursor += take; y += h+gap;
+              if (cursor < lines.length) nextColumn();
             }
-          });
-          return pages;
+          }
+          return {pages,font,cols};
+        }
+        function chooseDigest(fields) {
+          const variants = [];
+          for (const font of [14,13,12,11]) for (const cols of [2,1]) variants.push(paginateDigest(fields,font,cols));
+          // Utamakan 1–2 halaman, lalu keterbacaan. Jangan batasi jumlah halaman dengan membuang teks.
+          variants.sort((a,b) => a.pages.length-b.pages.length || b.font-a.font || b.cols-a.cols);
+          return variants[0];
+        }
+        function digestMetrics(v) {
+          const r = rowsWithSafeMedia.find(r => String(r.branch.id) === String(v.branch.id));
+          const pct = n => n == null || !Number.isFinite(Number(n)) ? "—" : `${Math.round(Number(n)*1000)/10}%`;
+          return [["SKOR SOP",r?.sopScore == null ? "—" : `${r.sopScore}%`], ["KESEHATAN STOK",pct(r?.kesPct)], ["SERVICE RATIO",pct(r?.svcRatio)]];
         }
         cards.forEach(v => {
           const d = v.d;
@@ -2227,26 +2244,33 @@ export default function LaporanBulanan({ profile }) {
           const fields = [["BUKTI UTAMA", evidence, GREEN]];
           if (clean(d.pptRingkas) && clean(d.pptRingkas) !== clean(d.kesimpulan)) fields.push(["RINGKASAN KHUSUS PPT", d.pptRingkas, PURPLE]);
           fields.push(["KESIMPULAN AUDITOR", d.kesimpulan || d.pptRingkas, PURPLE]);
-          fields.push(["TINDAK LANJUT", mainPlan, PURPLE]);
+          if (clean(mainPlan)) fields.push(["TINDAK LANJUT", mainPlan, PURPLE]);
           if (additional.length) fields.push(["REKOMENDASI TAMBAHAN", additional.join("\n\n"), PURPLE]);
           // Hanya ringkasan anonim yang dipilih auditor untuk dokumentasi;
           // jangan ekspor identitas/peran, bukti mentah, atau catatan wawancara lain.
           const insights = (d.insightWawancara || []).filter(x => x?.laporan === true && clean(x.ringkasan));
           if (insights.length) fields.push(["INSIGHT WAWANCARA — TERPISAH DARI TEMUAN AUDIT", bulletLines(insights.map(x => `[${clean(x.jenis) || "Informasi"}] ${x.ringkasan} — Validasi: ${clean(x.validasi) || "Disampaikan narasumber"}${clean(x.divisi) ? ` | Divisi tujuan: ${x.divisi}` : ""}`)), GREEN]);
-          fields.push(["ESKALASI MANAJEMEN", d.eskalasi ? (d.diminta || "Eskalasi ditandai; dukungan belum dirinci") : "Tidak ditandai untuk eskalasi", AMBER]);
-          fields.push(["BATAS BUKTI", bulletLines(d.belumDiketahui), AMBER]);
-          const pages = paginateDigest(fields);
+          if (d.eskalasi) fields.push(["ESKALASI MANAJEMEN", d.diminta || "Eskalasi ditandai; dukungan belum dirinci", AMBER]);
+          if (bulletLines(d.belumDiketahui)) fields.push(["BATAS BUKTI", bulletLines(d.belumDiketahui), AMBER]);
+          const {pages,font} = chooseDigest(fields.filter(f=>clean(f[1])));
           pages.forEach((blocks, i) => {
             const s = base("ANALISIS TOKO | EXECUTIVE DIGEST", v.branch.name,
               `Analisis & Tindak Lanjut · Halaman ${i+1}/${pages.length} · ${d.keyakinan === "fakta" ? "Fakta" : "Dugaan"} · ${v.confirmed.length} catatan final (terbaru ditampilkan)`);
+            const metrics = digestMetrics(v), mw = (digestWidth-2*colGap)/3;
+            metrics.forEach(([label,value],j)=>{
+              const x=digestLeft+j*(mw+colGap);
+              rect(s,x,1.68,mw,0.32,"EAE5F3");
+              txt(s,label,x+0.12,1.755,mw-1.35,0.18,9,PURPLE,true);
+              s.addText(value,{x:x+mw-1.18,y:1.71,w:1.05,h:0.25,fontFace:"Arial",fontSize:12,bold:true,color:PURPLE,align:"right",valign:"middle",margin:0});
+            });
             blocks.forEach(block => {
-              const x = 0.45, w = 12.43;
-              rect(s,x,block.y,w,block.h,WHITE,"E1DDEA");
-              rect(s,x,block.y,0.055,block.h,block.color);
-              txt(s,block.label,x+0.19,block.y+cardPad,w-0.38,labelH,11,block.color,true);
+              const {x,y,w,h,textW,lineH} = block;
+              rect(s,x,y,w,h,WHITE,"E1DDEA");
+              rect(s,x,y,0.055,h,block.color);
+              txt(s,block.label,x+0.17,y+pad,w-0.33,labelH,9.5,block.color,true);
               block.lines.forEach((line,j) => {
                 if (!line) return;
-                s.addText(line,{x:x+0.19,y:block.y+cardPad+labelH+0.06+j*lineH,w:textW,h:lineH,fontFace:"Arial",fontSize:digestFont,color:"333333",margin:0,valign:"middle",wrap:false});
+                s.addText(line,{x:x+0.17,y:y+pad+labelH+0.04+j*lineH,w:textW,h:lineH,fontFace:"Arial",fontSize:font,color:"333333",margin:0,valign:"middle",wrap:false});
               });
             });
           });
@@ -2426,7 +2450,7 @@ export default function LaporanBulanan({ profile }) {
       });
 
       setProgress("Menyimpan file\u2026");
-      await pptx.writeFile({ fileName: `Laporan_Audit_${periodeLabel(period).replace(/\s+/g, "_")}_AT-R2.pptx` });
+      await pptx.writeFile({ fileName: `Laporan Audit ${periodeLabel(period)}.pptx` });
       setDone(true);
     } catch (err) {
       setError("Gagal membuat laporan: " + err.message);
