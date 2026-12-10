@@ -769,12 +769,40 @@ export default function LaporanBulanan({ profile }) {
       const PptxGenJS = await loadPptxGenJS();
       const pptx = new PptxGenJS();
       pptx.layout = "LAYOUT_WIDE";
+      // R4 — shared typography and palette, applied to every generated slide.
+      const DESIGN = { font: "Aptos", body: "334155", border: "E2E0EA", background: "F4F3F8" };
+      pptx.theme = { headFontFace: DESIGN.font, bodyFontFace: DESIGN.font, lang: "id-ID" };
+      function textStyle(o = {}) {
+        const next = { ...o, fontFace: DESIGN.font };
+        if (["222222", "333333", "444444"].includes(String(next.color).toUpperCase())) next.color = DESIGN.body;
+        return next;
+      }
+      function styleRuns(value) {
+        return Array.isArray(value) ? value.map(r => r && typeof r === "object" ? { ...r, options: textStyle(r.options) } : r) : value;
+      }
+      function applyDesign(slide) {
+        const text = slide.addText.bind(slide), table = slide.addTable.bind(slide), chart = slide.addChart.bind(slide);
+        slide.addText = (value, opts = {}) => text(styleRuns(value), textStyle(opts));
+        slide.addTable = (rows, opts = {}) => {
+          const styled = rows.map(row => row.map(cell => typeof cell === "object" && cell !== null
+            ? { ...cell, text: styleRuns(cell.text), options: textStyle(cell.options) } : cell));
+          return table(styled, { fontSize: 10.5, fontFace: DESIGN.font, color: DESIGN.body,
+            border: { type: "solid", color: DESIGN.border, pt: 0.5 }, valign: "mid", ...opts, fontFace: DESIGN.font });
+        };
+        slide.addChart = (type, data, opts = {}) => chart(type, data, {
+          ...opts, catAxisLabelFontFace: DESIGN.font, valAxisLabelFontFace: DESIGN.font,
+          dataLabelFontFace: DESIGN.font, legendFontFace: DESIGN.font,
+          catAxisLabelFontSize: Math.max(9, opts.catAxisLabelFontSize || 9),
+          valAxisLabelFontSize: Math.max(8, opts.valAxisLabelFontSize || 8),
+          dataLabelFontSize: Math.max(9, opts.dataLabelFontSize || 9) });
+      }
       pptx.author = "KLA Radar";
       pptx.title = `Laporan Audit Internal ${periodeLabel(period)}`;
 
       const allSlideRefs = [];
       function newSlide() {
         const s = pptx.addSlide();
+        applyDesign(s);
         allSlideRefs.push(s);
         return s;
       }
@@ -1151,7 +1179,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText("KESEHATAN STOK CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
-          s.addTable([kesTh].concat(kesTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 3.2, 1.7, 1.4, 1.5, 2.1, 2.1], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addTable([kesTh].concat(kesTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 3.2, 1.7, 1.4, 1.5, 2.1, 2.1], border: { type: "solid", color: "E2E0EA", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         kesTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kesPrevDetail");
         kesTableSlide("BULAN INI", periodeLabel(period), "kesCurDetail");
@@ -1215,9 +1243,9 @@ export default function LaporanBulanan({ profile }) {
             const sx = cardX + 3.05 + i * colStep;
             s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
             s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
-            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 8, bold: true, color: st.c, margin: 0 });
             s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 14, bold: true, color: PURPLE, margin: 0 });
-            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 8, color: "999999", margin: 0 });
           });
         }
 
@@ -1272,7 +1300,7 @@ export default function LaporanBulanan({ profile }) {
           const tot = (t, extra) => ({ text: t, options: Object.assign({ fontSize: 12.5, bold: true, fill: { color: PURPLE }, color: WHITE }, extra || {}) });
           const grandTotal = selisihList.reduce((s2, x) => s2 + Math.round(x.total), 0);
           const grandItems = selisihList.reduce((s2, x) => s2 + x.items.length, 0);
-          const tblBorder = { type: "solid", color: "E5E5E5", pt: 0.5 };
+          const tblBorder = { type: "solid", color: "E2E0EA", pt: 0.5 };
 
           function selisihSlideBase(subtitle) {
             const s = newSlide();
@@ -1402,7 +1430,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText("SERVICE RATIO CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
-          s.addTable([svcTh].concat(svcTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 4.0, 2.6, 2.6, 2.8], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addTable([svcTh].concat(svcTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.6, 4.0, 2.6, 2.6, 2.8], border: { type: "solid", color: "E2E0EA", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
           s.addText("Status = yang terburuk antara Laptop & Aksesoris (bukan rata-rata) \u2014 audit sebelum periode split ditandai \"Data lama (gabungan)\".", { x: 0.35, y: 6.9, w: 12.6, h: 0.3, fontSize: 8.5, italic: true, color: "999999", margin: 0 });
         }
         svcTableSlide("BULAN LALU", periodeLabel(prevPeriod), "svcPrevDetail");
@@ -1472,9 +1500,9 @@ export default function LaporanBulanan({ profile }) {
             const sx = cardX + 3.05 + i * colStep;
             s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
             s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
-            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 8, bold: true, color: st.c, margin: 0 });
             s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
-            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 8, color: "999999", margin: 0 });
           });
         }
 
@@ -1553,7 +1581,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText("AUDIT KEUANGAN CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
-          s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E2E0EA", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         keuTableSlide("BULAN LALU", periodeLabel(prevPeriod), "keuPrevDetail");
         keuTableSlide("BULAN INI", periodeLabel(period), "keuCurDetail");
@@ -1612,9 +1640,9 @@ export default function LaporanBulanan({ profile }) {
             const sx = cardX + 3.05 + i * colStep;
             s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
             s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
-            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 8, bold: true, color: st.c, margin: 0 });
             s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 14, bold: true, color: PURPLE, margin: 0 });
-            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 8, color: "999999", margin: 0 });
           });
         }
 
@@ -1692,7 +1720,7 @@ export default function LaporanBulanan({ profile }) {
           s.addText("KEPATUHAN SOP CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
-          s.addTable([kepTh].concat(kepTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 3.4, 1.35, 1.35, 1.35, 1.2, 1.35, 2.05], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
+          s.addTable([kepTh].concat(kepTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 3.4, 1.35, 1.35, 1.35, 1.2, 1.35, 2.05], border: { type: "solid", color: "E2E0EA", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
         }
         kepTableSlide("BULAN LALU", periodeLabel(prevPeriod), "kepPrevDetail");
         kepTableSlide("BULAN INI", periodeLabel(period), "kepCurDetail");
@@ -1747,9 +1775,9 @@ export default function LaporanBulanan({ profile }) {
             const sx = cardX + 3.05 + i * colStep;
             s.addShape(pptx.ShapeType.ellipse, { x: sx, y: 5.42, w: 0.38, h: 0.38, fill: { color: "FBFAFF" }, line: { color: st.c, width: 1.25 } });
             s.addText(st.icon, { x: sx, y: 5.42, w: 0.38, h: 0.38, fontSize: 11, align: "center", valign: "middle", margin: 0 });
-            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 6.5, bold: true, color: st.c, margin: 0 });
+            s.addText(st.l, { x: sx - 0.1, y: 5.84, w: colStep, h: 0.2, fontSize: 8, bold: true, color: st.c, margin: 0 });
             s.addText(st.val, { x: sx - 0.1, y: 6.02, w: colStep, h: 0.4, fontSize: 14, bold: true, color: PURPLE, margin: 0 });
-            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 6.5, color: "999999", margin: 0 });
+            s.addText(st.sub, { x: sx - 0.1, y: 6.44, w: colStep, h: 0.22, fontSize: 8, color: "999999", margin: 0 });
           });
         }
 
@@ -1783,7 +1811,7 @@ export default function LaporanBulanan({ profile }) {
 
         if (analisis.length) {
           const th = (t, align) => ({ text: t, options: { fill: { color: PURPLE }, color: WHITE, bold: true, fontSize: 12, align: align || "center" } });
-          const tblBorder = { type: "solid", color: "E5E5E5", pt: 0.5 };
+          const tblBorder = { type: "solid", color: "E2E0EA", pt: 0.5 };
           function berulangSlideBase(subtitle) {
             const s = newSlide();
             addGradientHeader(s, 0.85);
@@ -2115,7 +2143,7 @@ export default function LaporanBulanan({ profile }) {
             { text: "", options: { fill: { color: PURPLE } } },
             { text: `${Math.round(total * 100)}%`, options: { fontSize: 15, bold: true, align: "center", fill: { color: GOLD }, color: PURPLE } },
           ]);
-          s.addTable([th].concat(body), { x: 0.5, y: 1.95, w: 12.33, colW: [0.7, 4.8, 1.2, 1.3, 1.4, 1.9, 1.03], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [4, 5, 4, 5] });
+          s.addTable([th].concat(body), { x: 0.5, y: 1.95, w: 12.33, colW: [0.7, 4.8, 1.2, 1.3, 1.4, 1.9, 1.03], border: { type: "solid", color: "E2E0EA", pt: 0.5 }, autoPage: false, margin: [4, 5, 4, 5] });
 
           s.addShape(pptx.ShapeType.ellipse, { x: 0.5, y: 6.55, w: 0.22, h: 0.22, fill: { color: totalInfo.color } });
           s.addText(`Status KPI: ${totalInfo.lbl}`, { x: 0.82, y: 6.5, w: 6, h: 0.32, fontSize: 12.5, bold: true, color: totalInfo.color, valign: "middle", margin: 0 });
@@ -2151,9 +2179,9 @@ export default function LaporanBulanan({ profile }) {
         const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
         const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
         const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
-        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
+        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,DESIGN.background); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
         for(let offset=0;offset<summaries.length;offset+=15){
-          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang. | Export AT-20261210-R3");
+          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang. | Export AT-20261210-R4");
           const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
           metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
           summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,v.branch.name,x+0.12,y+0.08,3.78,0.28,11,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
@@ -2167,11 +2195,11 @@ export default function LaporanBulanan({ profile }) {
         const labeled = (label, value) => clean(value) ? `${label}: ${String(value).trim()}` : "";
         const joinLines = items => items.filter(x => clean(x)).join("\n");
         const digestLeft = 0.45, digestWidth = 12.43, colGap = 0.18;
-        const pageTop = 2.09, pageBottom = 6.85, pad = 0.12, gap = 0.09;
-        const labelH = 0.20, fixedH = pad * 2 + labelH + 0.04;
+        const pageTop = 2.09, pageBottom = 6.84, pad = 0.16, gap = 0.13;
+        const labelH = 0.23, fixedH = pad * 2 + labelH + 0.09;
         function wrapDigest(value, font, width) {
-          if (wrapCtx) wrapCtx.font = `${font * 96 / 72}px Arial`;
-          const fits = t => wrapCtx ? wrapCtx.measureText(t).width <= width * 96 * 0.90
+          if (wrapCtx) wrapCtx.font = `${font * 96 / 72}px Aptos, Arial, sans-serif`;
+          const fits = t => wrapCtx ? wrapCtx.measureText(t).width <= width * 96 * 0.91
             : Array.from(t).length <= Math.floor(width * 72 / (font * 0.65));
           const lines = [];
           String(value ?? "").replace(/\r\n?/g, "\n").split("\n").forEach(paragraph => {
@@ -2195,35 +2223,39 @@ export default function LaporanBulanan({ profile }) {
           while (lines[lines.length-1] === "") lines.pop();
           return lines;
         }
+        // Keep complete paragraphs and recommendation groups together whenever they fit.
+        // If a single paragraph exceeds an entire column, split at wrapped lines;
+        // no character is discarded. Fixed type size across all branches.
         function paginateDigest(fields, font, cols) {
           const w = (digestWidth - (cols - 1) * colGap) / cols;
-          const textW = w - 0.42, lineH = (font + 3) / 72;
+          const textW = w - 0.42, lineH = font * 1.28 / 72;
           const maxLines = Math.floor((pageBottom-pageTop-fixedH)/lineH);
           const pages = [[]]; let col = 0, y = pageTop;
           function nextColumn() { if (++col === cols) { col = 0; pages.push([]); } y = pageTop; }
           for (const [label,value,color] of fields) {
-            const lines = wrapDigest(value,font,textW);
-            let cursor = 0;
-            while (cursor < lines.length) {
+            const groups = String(value).replace(/\r\n?/g,"\n").split(/\n\s*\n/).filter(t=>clean(t));
+            let pending = groups.flatMap(group => {
+              const lines = wrapDigest(group,font,textW);
+              if (lines.length <= maxLines) return [lines];
+              // Oversize groups are continued on the next column or page.
+              return Array.from({length:Math.ceil(lines.length/maxLines)},(_,i)=>lines.slice(i*maxLines,(i+1)*maxLines));
+            });
+            let partNo=0;
+            while(pending.length) {
               const cap = Math.floor((pageBottom-y-fixedH+1e-8)/lineH);
-              const remaining = lines.length-cursor;
-              // Pertahankan blok pendek utuh dan hindari lanjutan satu baris jika memungkinkan.
-              if (cap < 1 || (y > pageTop && (cap < 2 || (remaining <= maxLines && remaining > cap && remaining <= 5)))) { nextColumn(); continue; }
-              let take = Math.min(cap,remaining);
-              if (remaining-take === 1 && take > 2) take--;
-              const part = lines.slice(cursor,cursor+take), h = fixedH+part.length*lineH;
-              pages[pages.length-1].push({label:cursor ? `${label} (LANJUTAN)` : label,color,lines:part,x:digestLeft+col*(w+colGap),y,w,h,textW,lineH});
-              cursor += take; y += h+gap;
-              if (cursor < lines.length) nextColumn();
+              if (cap < 1 || pending[0].length > cap) { nextColumn(); continue; }
+              const lines = pending.shift().slice();
+              while(pending.length && lines.length+1+pending[0].length <= cap) lines.push("",...pending.shift());
+              const h=fixedH+lines.length*lineH;
+              pages[pages.length-1].push({label:partNo++ ? `${label} (LANJUTAN)` : label,color,lines,x:digestLeft+col*(w+colGap),y,w,h,textW,lineH});
+              y+=h+gap;
             }
           }
           return {pages,font,cols};
         }
         function chooseDigest(fields) {
-          const variants = [];
-          for (const font of [14,13,12,11]) for (const cols of [2,1]) variants.push(paginateDigest(fields,font,cols));
-          // Utamakan 1–2 halaman, lalu keterbacaan. Jangan batasi jumlah halaman dengan membuang teks.
-          variants.sort((a,b) => a.pages.length-b.pages.length || b.font-a.font || b.cols-a.cols);
+          const variants=[paginateDigest(fields,12,2),paginateDigest(fields,12,1)];
+          variants.sort((a,b)=>a.pages.length-b.pages.length || b.cols-a.cols);
           return variants[0];
         }
         function digestMetrics(v) {
@@ -2235,17 +2267,16 @@ export default function LaporanBulanan({ profile }) {
           const d = v.d;
           const facts = d.fakta.filter(f => f?.kepastian !== "dugaan" && clean(f?.isi));
           const chosen = d.versiWorkspace >= 3 ? facts.filter(f => f.ppt) : facts.filter(f => f.menonjol);
-          const evidence = chosen.length ? bulletLines(chosen.map(f => f.isi)) : d.versiWorkspace >= 3
-            ? (facts.length ? "Belum ada fakta dipilih untuk PPT — centang Masukkan ke PPT pada modul Analisis Toko." : "Belum ada fakta tercatat")
-            : (facts[0]?.isi || "Belum ada fakta tercatat");
+          const evidence = chosen.length ? bulletLines(chosen.map(f => f.isi)) : "";
           const plan = d.rencana || {};
           const mainPlan = joinLines([plan.dipilih, labeled("PIC", plan.pendamping), clean(plan.durasi) ? `Durasi: ${plan.durasi} minggu` : "", labeled("Ukuran keberhasilan", plan.ukuran)]);
           const additional = d.rencanaTambahan.filter(r => r && [r.dipilih,r.pendamping,r.durasi,r.ukuran].some(x => clean(x))).map((r,i) => joinLines([`${i+1}. ${clean(r.dipilih) || "Rekomendasi"}`, labeled("PIC",r.pendamping), labeled("Target evaluasi",r.durasi), labeled("Indikator keberhasilan",r.ukuran)]));
-          const fields = [["BUKTI UTAMA", evidence, GREEN]];
+          const fields = [];
+          if (clean(evidence)) fields.push(["BUKTI UTAMA", evidence, GREEN]);
           if (clean(d.pptRingkas) && clean(d.pptRingkas) !== clean(d.kesimpulan)) fields.push(["RINGKASAN KHUSUS PPT", d.pptRingkas, PURPLE]);
           fields.push(["KESIMPULAN AUDITOR", d.kesimpulan || d.pptRingkas, PURPLE]);
           if (clean(mainPlan)) fields.push(["TINDAK LANJUT", mainPlan, PURPLE]);
-          if (additional.length) fields.push(["REKOMENDASI TAMBAHAN", additional.join("\n\n"), PURPLE]);
+          additional.forEach((value,i)=>fields.push([`REKOMENDASI ${i+1}`, value, PURPLE]));
           // Hanya ringkasan anonim yang dipilih auditor untuk dokumentasi;
           // jangan ekspor identitas/peran, bukti mentah, atau catatan wawancara lain.
           const insights = (d.insightWawancara || []).filter(x => x?.laporan === true && clean(x.ringkasan));
@@ -2267,11 +2298,12 @@ export default function LaporanBulanan({ profile }) {
               const {x,y,w,h,textW,lineH} = block;
               rect(s,x,y,w,h,WHITE,"E1DDEA");
               rect(s,x,y,0.055,h,block.color);
-              txt(s,block.label,x+0.17,y+pad,w-0.33,labelH,9.5,block.color,true);
-              block.lines.forEach((line,j) => {
-                if (!line) return;
-                s.addText(line,{x:x+0.17,y:y+pad+labelH+0.04+j*lineH,w:textW,h:lineH,fontFace:"Arial",fontSize:font,color:"333333",margin:0,valign:"middle",wrap:false});
-              });
+              txt(s,block.label,x+0.20,y+pad,w-0.40,labelH,11,block.color,true);
+              // One editable text box per block. Metadata is a separate, subordinate run.
+              const bodyRuns=block.lines.map((line,j)=>({text:line || " ",options:{breakLine:j<block.lines.length-1,
+                bold:/^(PIC|Durasi|Target evaluasi|Indikator keberhasilan|Ukuran keberhasilan):/.test(line)}}));
+              s.addText(bodyRuns,{x:x+0.20,y:y+pad+labelH+0.09,w:textW,h:block.lines.length*lineH+0.05,
+                fontSize:font,color:DESIGN.body,margin:0,valign:"top",wrap:false,lineSpacing:font*1.28,paraSpaceAfter:0});
             });
           });
         });
@@ -2445,8 +2477,8 @@ export default function LaporanBulanan({ profile }) {
       }
 
       allSlideRefs.forEach((s, i) => {
-        s.addShape(pptx.ShapeType.ellipse, { x: 12.78, y: 6.95, w: 0.4, h: 0.4, fill: { color: PURPLE }, line: { color: GOLD, width: 1.25 } });
-        s.addText(String(i + 1), { x: 12.78, y: 6.95, w: 0.4, h: 0.4, fontSize: 12.5, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
+        s.addShape(pptx.ShapeType.ellipse, { x: 12.52, y: 6.99, w: 0.36, h: 0.36, fill: { color: PURPLE }, line: { color: GOLD, width: 1.25 } });
+        s.addText(String(i + 1), { x: 12.52, y: 6.99, w: 0.36, h: 0.36, fontSize: 12.5, bold: true, color: WHITE, align: "center", valign: "middle", margin: 0 });
       });
 
       setProgress("Menyimpan file\u2026");
