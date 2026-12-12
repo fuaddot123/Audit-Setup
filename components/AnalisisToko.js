@@ -951,7 +951,20 @@ export default function AnalisisToko({ profile }) {
 
       <div style={kartu}>
         <div style={judulKartu}>Ringkasan Hasil Wawancara untuk PPT</div>
-        <div style={{ ...kecil, marginBottom: 8 }}>Opsional. Tulis substansi keterangan yang relevan dengan temuan, tanpa nama atau identitas narasumber. Bedakan keterangan awal dari bukti yang telah diverifikasi. Ringkasan ini masuk PPT setelah analisis dikonfirmasi; jawaban mentah tetap tidak diekspor.</div>
+        <div style={{ ...kecil, marginBottom: 8 }}>Opsional. Pilih jawaban di bawah atau tulis ringkasan sendiri. Edit draft menjadi narasi anonim yang relevan dengan temuan. Bedakan keterangan awal dari bukti yang telah diverifikasi. Ringkasan ini masuk PPT setelah analisis dikonfirmasi; jawaban mentah tetap tidak diekspor.</div>
+        {canEdit && <div style={{ marginBottom: 10 }}>
+          <div style={{ ...kecil, marginBottom: 6 }}>Pilih jawaban relevan untuk ditambahkan ke draft. Periksa dan hapus identitas atau informasi sensitif sebelum konfirmasi. Keterangan narasumber bukan bukti terverifikasi.</div>
+          {data.wawancara.flatMap(w => Object.entries(w.jawaban || {}).filter(([, j]) => typeof j?.teks === "string" && j.teks.trim()).map(([qid, j]) => (
+            <div key={`${w.id}-${qid}`} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+              <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{j.teks}</div>
+              <button type="button" className="btn-ghost" onClick={() => {
+                const draft = String(data.ringkasanWawancaraPpt || "").trim();
+                const entry = `Keterangan narasumber: ${j.teks.trim()}`;
+                if (!draft.split("\n").includes(entry)) set("ringkasanWawancaraPpt", [draft, entry].filter(Boolean).join("\n"));
+              }}>+ Tambahkan ke draft PPT</button>
+            </div>
+          )))}
+        </div>}
         <Teks rows={4} value={data.ringkasanWawancaraPpt || ""} disabled={!canEdit} placeholder="Berdasarkan keterangan tim toko, ..." onChange={(v) => set("ringkasanWawancaraPpt", v)} />
       </div>
 
