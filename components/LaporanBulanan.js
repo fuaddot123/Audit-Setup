@@ -452,7 +452,7 @@ export default function LaporanBulanan({ profile }) {
           }
           const valid = Object.values(byBranch).filter((r) => {
             const d = isJsonb ? r.data : r;
-            return d && !d.tidak_visit && !d.cabang_baru;
+            return d && !d.tidak_visit && !d.cabang_baru && d[valueKey] != null && d[valueKey] !== "" && Number.isFinite(Number(d[valueKey]));
           });
           if (!valid.length) return null;
           const sum = valid.reduce((s, r) => s + (Number((isJsonb ? r.data : r)[valueKey]) || 0), 0);
@@ -475,7 +475,7 @@ export default function LaporanBulanan({ profile }) {
               if (match) byBranch[branchId] = match;
             });
           }
-          const valid = Object.values(byBranch).filter((r) => r.data && !r.data.tidak_visit && !r.data.cabang_baru && r.data.ratio_laptop != null);
+          const valid = Object.values(byBranch).filter((r) => r.data && !r.data.tidak_visit && !r.data.cabang_baru && r.data[valueKey] != null && r.data[valueKey] !== "" && Number.isFinite(Number(r.data[valueKey])));
           if (!valid.length) return null;
           const sum = valid.reduce((s, r) => s + (Number(r.data[valueKey]) || 0), 0);
           return sum / valid.length;
@@ -817,7 +817,7 @@ export default function LaporanBulanan({ profile }) {
         const safeText = value => typeof value === "string" ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "") : value;
         const safeRuns = value => Array.isArray(value) ? value.map(safeRuns) : value && typeof value === "object" && "text" in value ? {...value, text: safeRuns(value.text)} : safeText(value);
         const addText = s.addText.bind(s);
-        s.addText = (text, options) => addText(safeRuns(text), options);
+        s.addText = (text, options) => addText(safeRuns(text), {fontFace:"Arial", ...options});
         const addTable = s.addTable.bind(s);
         s.addTable = (rows, options) => addTable(safeRuns(rows), options);
         return s;
@@ -891,97 +891,42 @@ export default function LaporanBulanan({ profile }) {
         return d.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
       }
 
-      function addTrendChart(s, x, y, w, h, trendArr, decimals) {
-        const points = trendPeriods
-          .map((p, i) => ({ label: shortMonth(p), value: trendArr[i] }))
-          .filter((pt) => pt.value !== null && Number.isFinite(Number(pt.value)));
-        if (points.length < 2) {
-          s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
-          return;
-        }
-        const vals = points.map((pt) => Number((pt.value * 100).toFixed(decimals)));
-        const vMin = Math.min(...vals), vMax = Math.max(...vals);
-        const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.5 : 3);
-        const axisMin = Math.max(0, Math.floor(vMin - pad));
-        const axisMax = Math.max(axisMin + 1, Math.ceil(vMax + pad));
-        const cx = x + 0.05, cy = y + 0.05, cw = Math.max(0.5, w - 0.1), ch = Math.max(0.5, h - 0.1);
-        const labels = points.map((pt) => pt.label);
-        const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
-
-        s.addShape(pptx.ShapeType.roundRect, { x, y, w, h, rectRadius: 0.05, fill: { color: "1A1530" } });
-
-        s.addChart(pptx.ChartType.area, [{ name: "a", labels, values: vals }], {
-          x: cx, y: cy, w: cw, h: ch,
-          chartColors: ["8B5CF6"], chartColorsOpacity: 40,
-          showLegend: false, showTitle: false, showValue: false,
-          catAxisLabelFontSize: 8, catAxisLabelColor: "9D94C0", catAxisLineColor: "3A2F5A",
-          valAxisLabelFontSize: 7, valAxisLabelColor: "9D94C0", valAxisLineColor: "3A2F5A",
-          valAxisMinVal: axisMin, valAxisMaxVal: axisMax,
-          valGridLine: { color: "342A52", style: "dash", size: 0.75 },
-          catGridLine: { style: "none" },
-          chartArea: { fill: { color: "1A1530" } }, plotArea: { fill: { color: "1A1530" } },
+      // V3.2: grafik editable berbasis shape, tanpa chart bertumpuk atau warna "none".
+      // Enam bulan selalu tampil; data kosong memutus garis, bukan menjadi nol.
+      function drawTrend(s, x, y, w, h, series, decimals) {
+        const colors = ["7651C9", "B07212"];
+        const fmt = v => v.toFixed(decimals).replace(".", ",") + "%";
+        const data = series.map(q => ({...q, values: trendPeriods.map((_, i) => {
+          const v = q.values[i];
+          return v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v)*100;
+        })}));
+        const values = data.flatMap(q => q.values).filter(v => v !== null);
+        s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:"FFFFFF"},line:{color:"E4DFF2",width:0.7}});
+        const text = (t,xx,yy,ww,hh,size,color=PURPLE,bold=false) => s.addText(t,{x:xx,y:yy,w:ww,h:hh,fontFace:"Arial",fontSize:size,color,bold,align:"center",valign:"middle",margin:0});
+        const line = (x1,y1,x2,y2,color,width) => s.addShape(pptx.ShapeType.line,{x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x2-x1),h:Math.abs(y2-y1),flipV:(x2-x1)*(y2-y1)<0,line:{color,width}});
+        const left=x+0.48,right=x+w-0.30,top=y+0.23,bottom=y+h-0.43;
+        const px=i=>left+(right-left)*i/5;
+        const min=values.length?Math.min(...values):0,max=values.length?Math.max(...values):1;
+        const pad=Math.max((max-min)*0.25,decimals?0.05:2);
+        const lo=Math.min(min,Math.max(0,min-pad)),hi=Math.max(lo+pad,max+pad);
+        const py=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);
+        for(let j=0;j<3;j++){const v=lo+(hi-lo)*j/2, yy=py(v);line(left,yy,right,yy,"E4DFF2",0.6);text(fmt(v),x+0.01,yy-0.075,0.45,0.15,6.5,"77738A");}
+        trendPeriods.forEach((p,i)=>text(shortMonth(p),px(i)-0.32,bottom+0.05,0.64,0.18,7.5,"666177"));
+        data.forEach((q,k)=>{
+          const color=colors[k];
+          q.values.forEach((v,i)=>{if(v===null)return;if(i>0&&q.values[i-1]!==null)line(px(i-1),py(q.values[i-1]),px(i),py(v),color,1.8);});
+          q.values.forEach((v,i)=>{if(v===null)return;const xx=px(i),yy=py(v);s.addShape(pptx.ShapeType.ellipse,{x:xx-0.035,y:yy-0.035,w:0.07,h:0.07,fill:{color},line:{color:"FFFFFF",width:0.8}});const other=data[1-k]?.values[i];const close=other!=null&&Math.abs(py(other)-yy)<0.22;const below=close&&k===1;text(fmt(v),xx-0.33,below?yy+0.04:yy-0.19,0.66,0.16,7.5,color,true);});
         });
-        s.addChart(pptx.ChartType.line, [{ name: "b", labels, values: vals }], {
-          x: cx, y: cy, w: cw, h: ch,
-          chartColors: ["8B5CF6"],
-          lineSize: 2, lineDataSymbol: "circle", lineDataSymbolSize: 7,
-          lineDataSymbolLineColor: "FFFFFF", lineDataSymbolLineSize: 1.75,
-          showLegend: false, showTitle: false, showValue: true,
-          dataLabelPosition: "t", dataLabelColor: "FFFFFF", dataLabelFontFace: "Arial",
-          dataLabelFontSize: 9, dataLabelFontBold: true, dataLabelFormatCode: fmtCode,
-          catAxisHidden: true, valAxisHidden: true,
-          valAxisMinVal: axisMin, valAxisMaxVal: axisMax,
-          catGridLine: { style: "none" }, valGridLine: { style: "none" },
-          chartArea: { fill: { color: "none" } }, plotArea: { fill: { color: "none" } },
-        });
+        const missing=trendPeriods.some((_,i)=>data.some(q=>q.values[i]===null));
+        
+        if(data.length>1){text("● "+data[0].name,x+0.15,y+h-0.17,w*0.24,0.15,7,colors[0]);text("● "+data[1].name,x+w*0.26,y+h-0.17,w*0.27,0.15,7,colors[1]);}
+        if(missing)text(values.length?"Kosong = belum ada data":"Belum ada data",x+w*0.54,y+h-0.17,w*0.44,0.15,7,"77738A");
       }
-
-      // Filter ketat agar tidak ada nilai null yang masuk ke ChartType.line (penyebab utama XML korup di PPTX)
-      function addTrendChartDual(s, x, y, w, h, trendArr1, trendArr2, label1, label2, decimals, fallbackArr) {
-        const validPts = trendPeriods
-          .map((p, i) => ({ label: shortMonth(p), v1: trendArr1[i], v2: trendArr2[i] }))
-          .filter((pt) => pt.v1 !== null && pt.v2 !== null && Number.isFinite(Number(pt.v1)) && Number.isFinite(Number(pt.v2)));
-        if (validPts.length < 2) {
-          if (fallbackArr) {
-            addTrendChart(s, x, y, w, h - 0.22, fallbackArr, decimals);
-            s.addText(`Data gabungan (sebelum ${label1}/${label2} dipisah) \u2014 grafik 2 garis muncul otomatis begitu data baru sudah 2 bulan.`, { x, y: y + h - 0.22, w, h: 0.22, fontSize: 7, italic: true, color: "999999", align: "center", valign: "middle" });
-            return;
-          }
-          s.addText("Data histori belum cukup buat nampilin tren.", { x, y, w, h, fontSize: 9, color: "999999", align: "center", valign: "middle" });
-          return;
-        }
-        const labels = validPts.map((pt) => pt.label);
-        const vals1 = validPts.map((pt) => Number((pt.v1 * 100).toFixed(decimals)));
-        const vals2 = validPts.map((pt) => Number((pt.v2 * 100).toFixed(decimals)));
-        const allVals = [...vals1, ...vals2];
-        const vMin = Math.min(...allVals), vMax = Math.max(...allVals);
-        const pad = Math.max((vMax - vMin) * 0.25, decimals > 0 ? 0.05 : 3);
-        const axisMin = Math.max(0, Math.floor((vMin - pad) * 100) / 100);
-        const axisMax = Math.max(axisMin + 0.1, Math.ceil((vMax + pad) * 100) / 100);
-        const cx = x + 0.05, cy = y + 0.05, cw = Math.max(0.5, w - 0.1), ch = Math.max(0.5, h - 0.1);
-        const fmtCode = decimals > 0 ? "0." + "0".repeat(decimals) : "0";
-
-        s.addShape(pptx.ShapeType.roundRect, { x, y, w, h, rectRadius: 0.05, fill: { color: "1A1530" } });
-
-        s.addChart(pptx.ChartType.line, [
-          { name: label1, labels, values: vals1 },
-          { name: label2, labels, values: vals2 },
-        ], {
-          x: cx, y: cy, w: cw, h: ch,
-          chartColors: ["8B5CF6", "F4B740"],
-          lineSize: 2, lineDataSymbol: "circle", lineDataSymbolSize: 6,
-          lineDataSymbolLineColor: "FFFFFF", lineDataSymbolLineSize: 1.5,
-          showLegend: true, legendPos: "b", legendColor: "D8D0F0", legendFontSize: 8,
-          showTitle: false, showValue: true,
-          dataLabelPosition: "t", dataLabelColor: "FFFFFF", dataLabelFontFace: "Arial",
-          dataLabelFontSize: 8, dataLabelFontBold: true, dataLabelFormatCode: fmtCode,
-          catAxisLabelFontSize: 8, catAxisLabelColor: "9D94C0", catAxisLineColor: "3A2F5A",
-          valAxisLabelFontSize: 7, valAxisLabelColor: "9D94C0", valAxisLineColor: "3A2F5A",
-          valAxisMinVal: axisMin, valAxisMaxVal: axisMax,
-          valGridLine: { color: "342A52", style: "dash", size: 0.75 },
-          catGridLine: { style: "none" },
-          chartArea: { fill: { color: "1A1530" } }, plotArea: { fill: { color: "1A1530" } },
-        });
+      function addTrendChart(s,x,y,w,h,trendArr,decimals){drawTrend(s,x,y,w,h,[{name:"Tren",values:trendArr}],decimals);}
+      function addTrendChartDual(s,x,y,w,h,trendArr1,trendArr2,label1,label2,decimals,fallbackArr){
+        const hasSplit=[...trendArr1,...trendArr2].some(v=>v!=null&&v!==""&&Number.isFinite(Number(v)));
+        if(!hasSplit&&fallbackArr){addTrendChart(s,x,y,w,h-0.18,fallbackArr,decimals);s.addText("Data gabungan (format lama)",{x,y:y+h-0.18,w,h:0.18,fontSize:7,color:GREY,align:"center",margin:0});return;}
+        drawTrend(s,x,y,w,h,[{name:label1,values:trendArr1},{name:label2,values:trendArr2}],decimals);
       }
 
       // ── 1. Cover ──
@@ -1250,7 +1195,7 @@ export default function LaporanBulanan({ profile }) {
           const stats = [
             { icon: "\u{1F538}", c: GREEN, l: "PUNCAK", val: `${Math.round(peakO.v * 100)}%`, sub: shortMonth(peakO.p) },
             { icon: "\u{1F53B}", c: RED, l: "TERENDAH", val: `${Math.round(lowO.v * 100)}%`, sub: shortMonth(lowO.p) },
-            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, 6 bulan" },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, data tersedia" },
           ];
           const colStep = 0.88;
           stats.forEach((st, i) => {
@@ -1507,7 +1452,7 @@ export default function LaporanBulanan({ profile }) {
           const stats = [
             { icon: "\u{1F538}", c: GREEN, l: "TERBAIK", val: `${(lowO.v * 100).toFixed(2)}%`, sub: shortMonth(lowO.p) },
             { icon: "\u{1F53B}", c: RED, l: "TERBURUK", val: `${(highO.v * 100).toFixed(2)}%`, sub: shortMonth(highO.p) },
-            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`, sub: "poin, 6 bulan" },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`, sub: "poin, data tersedia" },
           ];
           const colStep = 0.88;
           stats.forEach((st, i) => {
@@ -1647,7 +1592,7 @@ export default function LaporanBulanan({ profile }) {
           const stats = [
             { icon: "\u{1F538}", c: GREEN, l: "TERBAIK", val: `${Math.round(lowO.v * 100)}%`, sub: shortMonth(lowO.p) },
             { icon: "\u{1F53B}", c: RED, l: "TERBURUK", val: `${Math.round(highO.v * 100)}%`, sub: shortMonth(highO.p) },
-            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, 6 bulan" },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, data tersedia" },
           ];
           const colStep = 0.88;
           stats.forEach((st, i) => {
@@ -1782,7 +1727,7 @@ export default function LaporanBulanan({ profile }) {
           const stats = [
             { icon: "\u{1F538}", c: GREEN, l: "PUNCAK", val: `${Math.round(peakO.v * 100)}%`, sub: shortMonth(peakO.p) },
             { icon: "\u{1F53B}", c: RED, l: "TERENDAH", val: `${Math.round(lowO.v * 100)}%`, sub: shortMonth(lowO.p) },
-            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, 6 bulan" },
+            { icon: "\u{1F4C8}", c: PURPLE, l: "PERUBAHAN", val: `${delta >= 0 ? "+" : ""}${delta}`, sub: "poin, data tersedia" },
           ];
           const colStep = 0.88;
           stats.forEach((st, i) => {
@@ -2182,6 +2127,43 @@ export default function LaporanBulanan({ profile }) {
         }
       }
 
+      // ── Analisis Toko: executive digest (2 cabang per slide) ──
+      {
+        const summaries = branches.map(branch => {
+          const entries = analisisByBranch[branch.id] || [];
+          const confirmed = entries.filter(r => r.data?.dikonfirmasi === true);
+          return { branch, entries, confirmed };
+        });
+        const active = summaries.filter(x => x.confirmed.length);
+        const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
+        const short = (v, n) => { const t = clean(v); if (!t) return "Belum dicatat"; if (t.length <= n) return t; const cut = t.slice(0,n-1); return (cut.lastIndexOf(" ") > n*0.65 ? cut.slice(0,cut.lastIndexOf(" ")) : cut) + "…"; };
+        const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
+        const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
+        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
+        for(let offset=0;offset<summaries.length;offset+=15){
+          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang.");
+          const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
+          metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
+          summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,short(v.branch.name,38),x+0.12,y+0.08,3.78,0.25,13,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
+        }
+        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
+        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
+        for(let i=0;i<cards.length;i+=2){
+          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${Math.floor(i/2)+1}/${Math.ceil(cards.length/2)} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
+          cards.slice(i,i+2).forEach((v,j)=>{
+            const x=0.45+j*6.27,w=6.12,d=v.d;
+            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA");rect(s,x,1.8,w,0.72,PURPLE);
+            txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
+            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
+            const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
+            const chosen=d.versiWorkspace>=3?facts.filter(f=>f.ppt):facts.filter(f=>f.menonjol);
+            const f=chosen.length?chosen.map(f=>f.isi).join(" · "):d.versiWorkspace>=3?"Belum ada fakta dipilih untuk PPT":facts[0]?.isi;
+            const fields=[["BUKTI UTAMA",f||"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.pptRingkas||d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`,...d.rencanaTambahan.map(r=>r.dipilih)].filter(Boolean).join(" · "),PURPLE],["ESKALASI / BATAS BUKTI",[d.eskalasi?d.diminta:"",...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
+            fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);s.addText(clean(value)||"Belum dicatat",{x:x+0.28,y:y+0.26,w:w-0.48,h:0.73,fontSize:12,fontFace:"Arial",color:"333333",margin:0,valign:"top",fit:"shrink"});});
+          });
+        }
+      }
+
       // ── Kesimpulan & Rekomendasi Audit ──
       {
         const s = newSlide();
@@ -2298,43 +2280,6 @@ export default function LaporanBulanan({ profile }) {
           `Tindak Lanjut: ${totalTemuanKepatuhan > 0 ? totalTemuanKepatuhan + " temuan perlu dituntaskan" : "Tidak ada temuan terbuka"}`,
         ].join("    \u2022    ");
         s.addText(eksekutif, { x: 2.7, y: 7.0, w: 9.6, h: 0.5, fontSize: 8.7, color: "E4DCFF", valign: "middle", margin: 0 });
-      }
-
-      // ── Analisis Toko: executive digest (2 cabang per slide) ──
-      {
-        const summaries = branches.map(branch => {
-          const entries = analisisByBranch[branch.id] || [];
-          const confirmed = entries.filter(r => r.data?.dikonfirmasi === true);
-          return { branch, entries, confirmed };
-        });
-        const active = summaries.filter(x => x.confirmed.length);
-        const clean = v => String(v ?? "").replace(/\s+/g, " ").trim();
-        const short = (v, n) => { const t = clean(v); if (!t) return "Belum dicatat"; if (t.length <= n) return t; const cut = t.slice(0,n-1); return (cut.lastIndexOf(" ") > n*0.65 ? cut.slice(0,cut.lastIndexOf(" ")) : cut) + "…"; };
-        const rect = (s,x,y,w,h,fill,line=fill) => s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:line,width:0.6}});
-        const txt = (s,t,x,y,w,h,size,color=PURPLE,bold=false) => s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0, valign:"top",breakLine:false});
-        const base = (tag,title,sub) => { const s = newSlide(); rect(s,0,0.59,13.33,6.91,"F5F3F9"); addHeader(s,tag); txt(s,title,0.45,0.82,12.4,0.45,25,PURPLE,true); txt(s,sub,0.45,1.32,12.4,0.35,11,GREY); return s; };
-        for(let offset=0;offset<summaries.length;offset+=15){
-          const s=base("ANALISIS TOKO | COVERAGE","Cakupan Analisis Toko","Status dokumentasi, bukan penilaian risiko cabang.");
-          const metrics=[["Cabang dipilih",summaries.length,PURPLE],["Terkonfirmasi",active.length,GREEN],["Hanya draft",summaries.filter(x=>x.entries.length&&!x.confirmed.length).length,AMBER],["Belum ada",summaries.filter(x=>!x.entries.length).length,GREY]];
-          metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
-          summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,short(v.branch.name,38),x+0.12,y+0.08,3.78,0.25,13,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
-        }
-        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
-        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
-        for(let i=0;i<cards.length;i+=2){
-          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${Math.floor(i/2)+1}/${Math.ceil(cards.length/2)} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
-          cards.slice(i,i+2).forEach((v,j)=>{
-            const x=0.45+j*6.27,w=6.12,d=v.d;
-            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA");rect(s,x,1.8,w,0.72,PURPLE);
-            txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
-            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
-            const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
-            const chosen=d.versiWorkspace>=3?facts.filter(f=>f.ppt):facts.filter(f=>f.menonjol);
-            const f=chosen.length?chosen.map(f=>f.isi).join(" · "):d.versiWorkspace>=3?"Belum ada fakta dipilih untuk PPT":facts[0]?.isi;
-            const fields=[["BUKTI UTAMA",f||"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.pptRingkas||d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`,...d.rencanaTambahan.map(r=>r.dipilih)].filter(Boolean).join(" · "),PURPLE],["ESKALASI / BATAS BUKTI",[d.eskalasi?d.diminta:"",...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
-            fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);txt(s,short(value,165),x+0.28,y+0.26,w-0.48,0.73,12,"333333");});
-          });
-        }
       }
 
       // ── Terima kasih ──
