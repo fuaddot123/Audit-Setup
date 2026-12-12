@@ -4,7 +4,7 @@ import { calcWeightedFromRecord, CATS, CONDITION_ITEMS, isLegacyChecklistRecord,
 import { kesehatanStatusInfo, serviceStatusInfo, laptopStatusInfo } from "../lib/stokConfig";
 import { INVENTARIS_CATEGORIES } from "./AuditInventaris";
 import { bentukPerItem, statusKategori } from "../lib/format-ba";
-import { normalizeAnalisis, hitungTema, STATUS_HIPOTESIS } from "./AnalisisToko";
+import { normalizeAnalisis, STATUS_HIPOTESIS } from "./AnalisisToko";
 import BranchMultiSelect from "./BranchMultiSelect";
 import { sortBranches } from "../lib/branchOrder";
 import { kpiItemsFor, calcKPI, totalKpiInfo } from "../lib/kpiConfig";
@@ -2172,19 +2172,16 @@ export default function LaporanBulanan({ profile }) {
           const actions = [d.rencana, ...(d.rencanaTambahan || [])].map(r => [r.dipilih, r.pendamping && `PIC: ${r.pendamping}`, r.durasi && `Target evaluasi: ${r.durasi} minggu`, r.ukuran && `Indikator: ${r.ukuran}`].filter(Boolean).join(" · ")).filter(Boolean);
           const narrative = clean(d.kesimpulan || d.pptRingkas);
           const interviews = d.insightWawancara.filter(x => x.laporan && clean(x.ringkasan));
-          const respondents = d.wawancara.filter(w => Object.values(w.jawaban || {}).some(j => clean(j?.teks)) || clean(w.tambahan));
-          const themed = respondents.map(w => ({...w, jawaban: Object.fromEntries(Object.entries(w.jawaban || {}).filter(([,j]) => clean(j?.teks)))}));
-          const themes = hitungTema(themed).filter(t => t.orang >= 2);
           const labels = Object.fromEntries(STATUS_HIPOTESIS);
           const hypotheses = d.hipotesis.filter(h => clean(h.teks));
           const initial = d.fakta.filter(f => f.kepastian === "dugaan" && clean(f.isi) && (d.versiWorkspace >= 3 ? f.ppt : f.menonjol));
           const unique = values => [...new Set(values.map(clean).filter(Boolean))].join(" · ");
-          const interviewSummary = respondents.length ? [`${respondents.length} narasumber memberikan informasi.`, ...themes.map(t => `${t.tema} (disebut ${t.orang} narasumber)`), ...(!themes.length ? ["Belum ada tema bersama yang tercatat."] : [])].join(" · ") : "";
+          const interviewSummary = clean(d.ringkasanWawancaraPpt);
           return {...v, d, fields: [
             ["FAKTA AUDIT", unique(chosen.map(f=>f.isi)), GREEN],
             ["POLA TEMUAN", d.pola, PURPLE],
             ["DUGAAN AWAL", unique([...initial.map(f=>f.isi), ...hypotheses.map(h=>h.teks)]), AMBER],
-            ["HASIL WAWANCARA TERSTRUKTUR", interviewSummary, PURPLE],
+            ["HASIL WAWANCARA", interviewSummary, PURPLE],
             ["INSIGHT WAWANCARA", interviews.map(x => `${clean(x.ringkasan)} (${x.validasi || "Disampaikan narasumber"})`).join(" · "), PURPLE],
             ["HASIL UJI DUGAAN", hypotheses.map(h=>`${clean(h.teks)} — ${labels[h.status || "belum"] || h.status || "Belum diuji"}${clean(h.bukti) ? `; bukti: ${clean(h.bukti)}` : ""}`).join(" · "), AMBER],
             ["KESIMPULAN AUDITOR", narrative, PURPLE],
