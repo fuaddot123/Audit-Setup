@@ -30,7 +30,7 @@ const MODULE_DEFS = [
   { key: "sop", label: "SOP" },
   { key: "svc", label: "Service Ratio" },
   { key: "kes", label: "Kesehatan Stok" },
-  { key: "keu", label: "Audit Keuangan" },
+  { key: "keu", label: "Audit Kas Kecil" },
   { key: "inv", label: "Inventaris" },
 ];
 function dateOfEntry(moduleKey, entry) {
@@ -875,7 +875,8 @@ export default function LaporanBulanan({ profile }) {
         slide.addText(tag, { x: 0.4, y: 0, w: 7, h: 0.55, fontSize: 13, bold: true, color: WHITE, valign: "middle", margin: 0 });
         slide.addText(periodeLabel(period), { x: 7.5, y: 0, w: 3.0, h: 0.55, fontSize: 11, color: GOLD, align: "right", valign: "middle", margin: 0 });
         slide.addShape(pptx.ShapeType.rect, { x: 10.65, y: 0.13, w: 0.014, h: 0.3, fill: { color: "6b5f96" } });
-        addLogo(slide, 10.9, 0.1);
+        slide.addText("KLA", { x: 10.9, y: 0.015, w: 1.9, h: 0.30, fontSize: 17, bold: true, color: GOLD, align: "right", margin: 0 });
+        slide.addText("COMPUTER", { x: 10.9, y: 0.32, w: 1.9, h: 0.17, fontSize: 8, bold: true, color: WHITE, align: "right", margin: 0 });
       }
 
       function shortMonth(p) {
@@ -1003,7 +1004,7 @@ export default function LaporanBulanan({ profile }) {
           { icon: "\u{1F6E1}\u{FE0F}", text: "Menilai kesehatan stok dan potensi risiko selisih" },
           { icon: "\u{1F4CB}", text: "Memastikan aset & inventaris tercatat dan terjaga" },
           { icon: "\u{1F4DD}", text: "Menilai kepatuhan SOP Operasional" },
-          { icon: "\u{1F45B}", text: "Menilai pengelolaan keuangan & kas kecil" },
+          { icon: "\u{1F45B}", text: "Menilai pengelolaan kas kecil" },
           { icon: "\u{1F50D}", text: "Mengidentifikasi temuan & area perbaikan cabang" },
         ]);
 
@@ -1483,7 +1484,7 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // ── 6. Audit Keuangan ──
+      // ── 6. Audit Kas Kecil ──
       {
         const keuColorMap = { good: "#1a9e6e", warn: "#b07212", bad: "#a32020" };
         const keuRowsAll = branches.map((b) => rowsWithSafeMedia.find((r) => r.branch.id === b.id)).filter(Boolean);
@@ -1537,7 +1538,7 @@ export default function LaporanBulanan({ profile }) {
         function keuTableSlide(labelBulan, periodLbl, detailKey) {
           const s = newSlide();
           addGradientHeader(s, 0.85);
-          s.addText("AUDIT KEUANGAN CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+          s.addText("AUDIT KAS KECIL CABANG", { x: 0.35, y: 0.08, w: 8.5, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
           s.addText(`${labelBulan} \u2014 ${periodLbl}`, { x: 0.35, y: 0.5, w: 8.5, h: 0.3, fontSize: 13, bold: true, color: GOLD, margin: 0 });
           addLogo(s, 11.3, 0.18);
           s.addTable([keuTh].concat(keuTableRows(detailKey)), { x: 0.35, y: 1.15, w: 12.6, colW: [0.55, 2.7, 2.15, 2.15, 2.15, 1.5, 1.4], border: { type: "solid", color: "E5E5E5", pt: 0.5 }, autoPage: false, margin: [2, 4, 2, 4] });
@@ -1547,7 +1548,7 @@ export default function LaporanBulanan({ profile }) {
 
         const s = newSlide();
         addGradientHeader(s, 0.85);
-        s.addText("AUDIT KEUANGAN CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
+        s.addText("AUDIT KAS KECIL CABANG \u2014 RINGKASAN", { x: 0.35, y: 0.08, w: 9, h: 0.42, fontSize: 20, bold: true, color: WHITE, margin: 0 });
         s.addText(`${periodeLabel(prevPeriod)} & ${periodeLabel(period)}`, { x: 0.35, y: 0.48, w: 9, h: 0.32, fontSize: 12, color: "E4DCFF", margin: 0 });
         addLogo(s, 11.3, 0.18);
 
@@ -1569,7 +1570,7 @@ export default function LaporanBulanan({ profile }) {
         s.addShape(pptx.ShapeType.roundRect, { x: cardX + 3.15, y: 2.28, w: Math.max(0.01, 2.35 * Math.min(1, (keuNowAvg || 0))), h: 0.08, rectRadius: 0.04, fill: { color: "b0966a" } });
 
         s.addShape(pptx.ShapeType.roundRect, { x: cardX, y: 2.7, w: cardW, h: 2.1, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
-        s.addText("TREN POSISI KAS 6 BULAN", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
+        s.addText("TREN POSISI KAS KECIL 6 BULAN", { x: cardX + 0.2, y: 2.82, w: 3.2, h: 0.3, fontSize: 11.5, bold: true, color: PURPLE, margin: 0 });
         s.addText(`${negBalanceNow} cabang minus`, { x: cardX + 3.3, y: 2.78, w: 2.2, h: 0.32, fontSize: 12.5, bold: true, color: negBalanceNow > 0 ? RED : GREEN, align: "right", margin: 0 });
         addTrendChart(s, cardX + 0.1, 3.2, cardW - 0.2, 1.5, keuTrend, 0);
 
@@ -1608,7 +1609,7 @@ export default function LaporanBulanan({ profile }) {
         s.addShape(pptx.ShapeType.roundRect, { x: cardX2, y: 1.15, w: cardW2, h: 6.0, rectRadius: 0.08, fill: { color: "F7F6FB" }, line: { color: "E4DFF2", width: 0.75 } });
         s.addText("KETERANGAN INDIKATOR", { x: cardX2 + 0.2, y: 1.3, w: 5, h: 0.3, fontSize: 13, bold: true, color: PURPLE, margin: 0 });
         const keuLegendItems = [
-          { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali / Efisien", r: `\u2264${keuSettings.efisien}%`, d: "Posisi kas aman" },
+          { c: GREEN, icon: "\u{1F6E1}\u{FE0F}", l: "Terkendali / Efisien", r: `\u2264${keuSettings.efisien}%`, d: "Posisi kas kecil aman" },
           { c: AMBER, icon: "\u{1F50D}", l: "Monitoring", r: `${keuSettings.efisien}-${keuSettings.monitoring}%`, d: "Perlu dipantau" },
           { c: RED, icon: "\u26A0\u{FE0F}", l: "Tindak Lanjut / Pengecekan", r: `>${keuSettings.monitoring}%`, d: "Perlu tindak lanjut" },
         ];
@@ -2146,22 +2147,84 @@ export default function LaporanBulanan({ profile }) {
           metrics.forEach(([label,n,c],i)=>{const x=0.45+i*3.13;rect(s,x,1.8,2.98,0.95,WHITE,"E1DDEA");txt(s,String(n),x+0.15,1.92,2.7,0.43,26,c,true);txt(s,label,x+0.15,2.42,2.7,0.25,11,GREY);});
           summaries.slice(offset,offset+15).forEach((v,i)=>{const x=0.45+Math.floor(i/5)*4.17,y=3.0+(i%5)*0.77;rect(s,x,y,4.02,0.67,WHITE,"E1DDEA");txt(s,short(v.branch.name,38),x+0.12,y+0.08,3.78,0.25,13,PURPLE,true);txt(s,v.confirmed.length?`${v.confirmed.length} final · ${v.entries.length-v.confirmed.length} draft`:v.entries.length?"Hanya draft":"Belum ada analisis",x+0.12,y+0.37,3.78,0.23,10,v.confirmed.length?GREEN:v.entries.length?AMBER:GREY);});
         }
-        // Satu catatan final terbaru per cabang; seluruh catatan tetap tersimpan di aplikasi.
-        const cards=active.map(v=>({...v,d:normalizeAnalisis(v.confirmed[0].data)}));
-        for(let i=0;i<cards.length;i+=2){
-          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${Math.floor(i/2)+1}/${Math.ceil(cards.length/2)} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
-          cards.slice(i,i+2).forEach((v,j)=>{
-            const x=0.45+j*6.27,w=6.12,d=v.d;
-            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA");rect(s,x,1.8,w,0.72,PURPLE);
-            txt(s,short(v.branch.name,36),x+0.16,1.92,w-0.32,0.34,20,WHITE,true);
-            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
-            const facts=d.fakta.filter(f=>f?.kepastian!=="dugaan"&&clean(f?.isi));
-            const chosen=d.versiWorkspace>=3?facts.filter(f=>f.ppt):facts.filter(f=>f.menonjol);
-            const f=chosen.length?chosen.map(f=>f.isi).join(" · "):d.versiWorkspace>=3?"Belum ada fakta dipilih untuk PPT":facts[0]?.isi;
-            const fields=[["BUKTI UTAMA",f||"Belum ada fakta tercatat",GREEN],["KESIMPULAN AUDITOR",d.pptRingkas||d.kesimpulan,PURPLE],["TINDAK LANJUT",[d.rencana.dipilih,d.rencana.pendamping&&`PIC: ${d.rencana.pendamping}`,d.rencana.durasi&&`${d.rencana.durasi} minggu`,d.rencana.ukuran&&`Target: ${d.rencana.ukuran}`,...d.rencanaTambahan.map(r=>r.dipilih)].filter(Boolean).join(" · "),PURPLE],["ESKALASI / BATAS BUKTI",[d.eskalasi?d.diminta:"",...d.belumDiketahui].filter(Boolean).join(" · "),AMBER]];
-            fields.forEach(([label,value,c],k)=>{const y=2.66+k*1.08;rect(s,x+0.15,y,0.045,0.88,c);txt(s,label,x+0.28,y,w-0.48,0.22,10,c,true);s.addText(clean(value)||"Belum dicatat",{x:x+0.28,y:y+0.26,w:w-0.48,h:0.73,fontSize:12,fontFace:"Arial",color:"333333",margin:0,valign:"top",fit:"shrink"});});
-          });
+        // V3.3: wrap explicitly, measure conservatively, paginate before drawing.
+        const fontSize = 14, lineH = 0.29, sectionH = 0.34, gap = 0.12;
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.font = `${fontSize * 96 / 72}px Arial`;
+        function wrap(value, width) {
+          const max = width * 96 * 0.88;
+          const lines = []; let line = "";
+          for (const word of clean(value).split(" ").filter(Boolean)) {
+            if (line && ctx.measureText(line + " " + word).width <= max) { line += " " + word; continue; }
+            if (line) { lines.push(line); line = ""; }
+            for (const ch of Array.from(word)) {
+              if (line && ctx.measureText(line + ch).width > max) { lines.push(line); line = ""; }
+              line += ch;
+            }
+          }
+          if (line) lines.push(line);
+          return lines;
         }
+        const cards = active.map(v => {
+          const d = normalizeAnalisis(v.confirmed[0].data);
+          const facts = d.fakta.filter(f => f?.kepastian !== "dugaan" && clean(f?.isi));
+          const chosen = d.versiWorkspace >= 3 ? facts.filter(f => f.ppt) : facts.filter(f => f.menonjol);
+          const actions = [d.rencana, ...(d.rencanaTambahan || [])].map(r => [r.dipilih, r.pendamping && `PIC: ${r.pendamping}`, r.durasi && `Target evaluasi: ${r.durasi} minggu`, r.ukuran && `Indikator: ${r.ukuran}`].filter(Boolean).join(" · ")).filter(Boolean);
+          return {...v, d, fields: [
+            ["BUKTI UTAMA", (chosen.length ? chosen : d.versiWorkspace >= 3 ? [] : facts.slice(0,1)).map(f=>f.isi).join(" · "), GREEN],
+            ["KESIMPULAN AUDITOR", d.pptRingkas || d.kesimpulan, PURPLE],
+            ["REKOMENDASI & TINDAK LANJUT", actions.join(" · "), PURPLE],
+            ["ESKALASI MANAJEMEN", d.eskalasi ? d.diminta : "", AMBER],
+            ["KETERBATASAN ANALISIS", (d.belumDiketahui || []).join(" · "), GREY]
+          ].filter(([,value]) => clean(value))};
+        });
+        function paginate(card, w) {
+          const pages = []; let blocks = [], used = 0;
+          const budget = 4.12;
+          const flush = () => { if (blocks.length) pages.push(blocks); blocks = []; used = 0; };
+          for (const [label,value,color] of card.fields) {
+            const lines = wrap(value,w-0.55); let offset = 0;
+            while (offset < lines.length) {
+              let count = Math.floor((budget-used-sectionH-gap+1e-6)/lineH);
+              if (count < 1) { flush(); continue; }
+              count = Math.min(count,lines.length-offset);
+              blocks.push({label: label+(offset ? " (LANJUTAN)" : ""),color,lines:lines.slice(offset,offset+count)});
+              used += sectionH+count*lineH+gap; offset += count;
+              if (offset < lines.length) flush();
+            }
+          }
+          flush(); return pages.length ? pages : [[]];
+        }
+        const queue = []; let pending = null;
+        for (const card of cards) {
+          const half = paginate(card,6.12);
+          if (half.length === 1) {
+            const item = {card,blocks:half[0],w:6.12};
+            if (pending) { queue.push([pending,item]); pending=null; } else pending=item;
+          } else {
+            if (pending) { queue.push([pending]); pending=null; }
+            const full = paginate(card,12.39);
+            full.forEach((blocks,i)=>queue.push([{card,blocks,w:12.39,part:i+1,total:full.length}]));
+          }
+        }
+        if (pending) queue.push([pending]);
+        queue.forEach((items,i)=>{
+          const s=base("ANALISIS TOKO | EXECUTIVE DIGEST","Kesimpulan & Tindak Lanjut",`Bagian ${i+1}/${queue.length} · Catatan final terbaru per cabang · Detail lengkap di KLA Radar`);
+          items.forEach(({card:v,blocks,w,part,total},j)=>{
+            const x=0.45+j*6.27,d=v.d;
+            rect(s,x,1.8,w,5.28,WHITE,"E1DDEA"); rect(s,x,1.8,w,0.72,PURPLE);
+            txt(s,short(v.branch.name,36),x+0.16,1.91,w-0.32,0.34,20,WHITE,true);
+            txt(s,`${d.keyakinan==="fakta"?"Kesimpulan: Fakta":"Kesimpulan: Dugaan"} · ${v.confirmed.length} catatan final${total>1?` · ${part}/${total}`:""}`,x+0.16,2.27,w-0.32,0.2,10,GOLD);
+            let y=2.66;
+            for (const block of blocks) {
+              const h=sectionH+block.lines.length*lineH;
+              rect(s,x+0.15,y,0.045,h,block.color);
+              txt(s,block.label,x+0.28,y,w-0.55,0.25,11,block.color,true);
+              block.lines.forEach((line,k)=>s.addText(line,{x:x+0.28,y:y+sectionH+k*lineH,w:w-0.55,h:lineH,fontSize,fontFace:"Arial",color:"333333",margin:0,valign:"mid",wrap:false}));
+              y+=h+gap;
+            }
+          });
+        });
       }
 
       // ── Kesimpulan & Rekomendasi Audit ──
