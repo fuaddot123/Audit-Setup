@@ -250,6 +250,7 @@ export function freshAnalisis() {
     fakta: [],
     pola: "",
     wawancara: [],
+    ringkasanWawancaraPpt: "",
     insightWawancara: [],
     hipotesis: [],
     kebiasaan: [],
@@ -948,6 +949,12 @@ export default function AnalisisToko({ profile }) {
         );
       })}
 
+      <div style={kartu}>
+        <div style={judulKartu}>Ringkasan Hasil Wawancara untuk PPT</div>
+        <div style={{ ...kecil, marginBottom: 8 }}>Opsional. Tulis substansi keterangan yang relevan dengan temuan, tanpa nama atau identitas narasumber. Bedakan keterangan awal dari bukti yang telah diverifikasi. Ringkasan ini masuk PPT setelah analisis dikonfirmasi; jawaban mentah tetap tidak diekspor.</div>
+        <Teks rows={4} value={data.ringkasanWawancaraPpt || ""} disabled={!canEdit} placeholder="Berdasarkan keterangan tim toko, ..." onChange={(v) => set("ringkasanWawancaraPpt", v)} />
+      </div>
+
       {/* Uji Hipotesis Anti-Bias Konfirmasi */}
       <div style={kartu}>
         <div style={judulKartu}>Uji Dugaan Penyebab ({data.hipotesis.length})</div>
@@ -1063,7 +1070,7 @@ export default function AnalisisToko({ profile }) {
 
       <div style={kartu}>
         <div style={judulKartu}>Dokumentasi Analisis (Lengkap)</div>
-        <div style={{ ...kecil, marginBottom: 8 }}>Kode dan jawaban mentah wawancara otomatis disembunyikan. Tema wawancara terarah yang disebut lebih dari satu orang serta ringkasan insight anonim yang dipilih auditor ditampilkan.</div>
+        <div style={{ ...kecil, marginBottom: 8 }}>Kode dan jawaban mentah wawancara otomatis disembunyikan. Ringkasan hasil wawancara untuk PPT dan insight anonim yang dipilih auditor dapat diekspor setelah konfirmasi.</div>
         <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: 12.5, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: 12, margin: 0 }}>{ringkasan}</pre>
         <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn-ghost" onClick={salinRingkasan}>{disalin ? "Tersalin ✓" : "Salin teks"}</button>
