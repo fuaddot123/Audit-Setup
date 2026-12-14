@@ -15,6 +15,7 @@ import LaporanTahunan from "../components/LaporanTahunan";
 import AnalisisToko from "../components/AnalisisToko";
 import BiayaDinas from "../components/BiayaDinas";
 import DashboardAudit from "../components/DashboardAudit";
+import RiskAssessment from "../components/RiskAssessment";
 import MasterDisplay from "../components/MasterDisplay";
 
 export default function Dashboard() {
@@ -73,6 +74,8 @@ export default function Dashboard() {
         liatSebagai={liatSebagai} onGantiAkun={setLiatSebagai} />
       {active === "dashboard_audit" ? (
         <DashboardAudit profile={profileEfektif} />
+      ) : active === "risk_assessment" ? (
+        <RiskAssessment key={`${profileEfektif.id}|${profileEfektif.role}|${!!profileEfektif.liatSebagai}`} profile={profileEfektif} onSelect={handleSelect} />
       ) : active === "keuangan" ? (
         <AuditKeuangan profile={profileEfektif} />
       ) : active === "timeline" ? (
