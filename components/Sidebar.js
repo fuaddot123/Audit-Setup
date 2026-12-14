@@ -8,6 +8,7 @@ import AkunSwitcher from "./AkunSwitcher";
 
 const MODULES = [
   { key: "dashboard_audit", label: "Dashboard Audit", ready: true },
+  { key: "risk_assessment", label: "Risk Assessment", ready: true, hanyaPeran: ["auditor", "super_admin"] },
   { key: "keuangan", label: "Audit Kas Kecil", ready: true },
   {
     key: "sop", label: "Audit SOP", ready: true, subs: [
