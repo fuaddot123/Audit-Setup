@@ -24,12 +24,16 @@ export default function Dashboard() {
   // Akun yang sedang "dilihat" lewat tombol pindah akun. null = akun sendiri.
   const [liatSebagai, setLiatSebagai] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [riskMounted, setRiskMounted] = useState(false);
+  const [riskSnapshot, setRiskSnapshot] = useState(null);
 
   // Menu aktif sekarang ditarik dari URL (?m=...&sub=...), bukan state React doang — biar
   // tiap menu punya alamat beneran (klik-kanan "Open in new tab" / "Copy link address" jalan,
   // refresh halaman tetap di menu yang sama, dst).
   const active = typeof router.query.m === "string" ? router.query.m : "keuangan";
   const activeSub = typeof router.query.sub === "string" ? router.query.sub : null;
+
+  useEffect(() => { if (active === "risk_assessment") setRiskMounted(true); }, [active]);
 
   function handleSelect(moduleKey, subKey) {
     const query = subKey ? { m: moduleKey, sub: subKey } : { m: moduleKey };
@@ -58,6 +62,8 @@ export default function Dashboard() {
         role: liatSebagai.role || "auditor", roleAsli: profile.role, liatSebagai }
     : profile && { ...profile, roleAsli: profile.role, liatSebagai: null };
 
+  const scopeKey = profileEfektif ? `${profileEfektif.id}|${profileEfektif.role}|${profileEfektif.roleAsli}|${!!profileEfektif.liatSebagai}` : "";
+  const scopedRisk = riskSnapshot?.scopeKey === scopeKey ? riskSnapshot : null;
   if (loading || !profile || !router.isReady) {
     return (
       <div style={{ minHeight: "100vh", background: "var(--bg-page)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, color: "var(--text-secondary)" }}>
@@ -71,15 +77,16 @@ export default function Dashboard() {
     <div style={{ display: "flex", minHeight: "100vh" }}>
       <Sidebar active={active} activeSub={activeSub} onSelect={handleSelect}
         profile={profileEfektif} profileAsli={profile}
-        liatSebagai={liatSebagai} onGantiAkun={setLiatSebagai} />
+        liatSebagai={liatSebagai} onGantiAkun={(account) => { setRiskSnapshot(null); setRiskMounted(false); setLiatSebagai(account); }} />
+      {(riskMounted || active === "risk_assessment") && <div key={scopeKey} style={{flex:1,minWidth:0,display:active === "risk_assessment"?"block":"none"}}><RiskAssessment profile={profileEfektif} onSelect={handleSelect} onRiskSnapshot={setRiskSnapshot} /></div>}
       {active === "dashboard_audit" ? (
         <DashboardAudit profile={profileEfektif} />
       ) : active === "risk_assessment" ? (
-        <RiskAssessment key={`${profileEfektif.id}|${profileEfektif.role}|${!!profileEfektif.liatSebagai}`} profile={profileEfektif} onSelect={handleSelect} />
+        null
       ) : active === "keuangan" ? (
         <AuditKeuangan profile={profileEfektif} />
       ) : active === "timeline" ? (
-        <Timeline profile={profileEfektif} onSelect={handleSelect} />
+        <Timeline key={scopeKey} profile={profileEfektif} onSelect={handleSelect} riskSnapshot={scopedRisk} />
       ) : active === "sop" ? (
         <AuditSOP profile={profileEfektif} sub={activeSub || "cabang"} />
       ) : active === "stok" ? (
