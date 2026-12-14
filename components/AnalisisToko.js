@@ -173,7 +173,7 @@ export const STATUS_HIPOTESIS = [
   ["gugur", "Gugur"],
 ];
 
-// Alur 3 fase sesuai urutan kerja fisik auditor di lapangan
+// Alur analisis sesuai urutan kerja auditor di lapangan
 export const LANGKAH = [
   {
     id: "temuan",
@@ -191,8 +191,13 @@ export const LANGKAH = [
     ringkas: "Catat informasi aktual dari tim toko, tanpa wajib terkait temuan audit. Bagian ini opsional.",
   },
   {
+    id: "pengendalian",
+    label: "4. Pengendalian & Best Practice",
+    ringkas: "Opsional: evaluasi pengendalian dan identifikasi praktik kerja efektif berdasarkan bukti.",
+  },
+  {
     id: "kesimpulan",
-    label: "4. Tindak Lanjut & Executive Insight",
+    label: "5. Tindak Lanjut & Kesimpulan",
     ringkas: "Susun rencana uji lapangan, tarik kesimpulan tervalidasi, dan konfirmasi ringkasan untuk bos.",
   },
 ];
@@ -239,6 +244,77 @@ function uid() {
     : Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
+// Tambahan opsional dalam JSON data analisis yang sama; tanpa migrasi tabel.
+export const AREA_PENGENDALIAN = ["Persediaan", "Keuangan", "Operasional", "Aset & keamanan", "Display", "Service", "Tim & koordinasi", "Lainnya"];
+export const KECUKUPAN_KONTROL = [["belum", "Belum diuji"], ["memadai", "Memadai"], ["sebagian", "Sebagian memadai"], ["tidak", "Tidak memadai"]];
+export const PELAKSANAAN_KONTROL = [["belum", "Belum diuji"], ["konsisten", "Konsisten pada sampel"], ["tidak", "Tidak konsisten pada sampel"]];
+export const VALIDASI_PRAKTIK = [["indikasi", "Indikasi awal"], ["sebagian", "Teruji sebagian"], ["validasi", "Tervalidasi pada lingkup uji"]];
+export const CAKUPAN_PRAKTIK = [["belum", "Belum ditentukan"], ["sendiri", "Cabang sendiri"], ["tertentu", "Cabang tertentu"], ["seluruh", "Seluruh cabang (usulan)"]];
+export const SUMBER_PRAKTIK = ["Data KLA Radar", "Pengamatan", "Wawancara", "Dokumen"];
+const teksIsi = (v) => typeof v === "string" ? v.trim() : "";
+const opsiValid = (v, opsi, fallback) => opsi.some(([k]) => k === v) ? v : fallback;
+const daftarId = (v) => Array.isArray(v) ? [...new Set(v.filter(x => typeof x === "string" && x))] : [];
+const labelOpsi = (v, opsi) => opsi.find(([k]) => k === v)?.[1] || "Belum ditentukan";
+
+export function freshEvaluasiPengendalian(id = uid()) {
+  return { id, area: "", proses: "", faktaIds: [], kontrol: "", kecukupan: "belum", pelaksanaan: "belum", bukti: "", kesimpulan: "" };
+}
+export function freshBestPractice(id = uid()) {
+  return { id, area: "", praktik: "", faktaIds: [], sumber: [], bukti: "", manfaat: "", validasi: "indikasi", cakupan: "belum", catatan: "" };
+}
+function normalisasiBaris(raw, factory, jenis) {
+  if (!Array.isArray(raw)) return [];
+  const ids = new Set();
+  return raw.filter(x => x && typeof x === "object" && !Array.isArray(x)).map((x, i) => {
+    let id = teksIsi(x.id) || `${jenis}-${i + 1}`;
+    while (ids.has(id)) id += "-ulang";
+    ids.add(id);
+    const f = factory(id);
+    const out = { ...x, ...Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === "string" ? (typeof x[k] === "string" ? x[k] : v) : v])), id, faktaIds: daftarId(x.faktaIds) };
+    if (jenis === "kontrol") {
+      out.kecukupan = opsiValid(x.kecukupan, KECUKUPAN_KONTROL, "belum");
+      out.pelaksanaan = opsiValid(x.pelaksanaan, PELAKSANAAN_KONTROL, "belum");
+    } else {
+      out.sumber = daftarId(x.sumber).filter(v => SUMBER_PRAKTIK.includes(v));
+      out.validasi = opsiValid(x.validasi, VALIDASI_PRAKTIK, "indikasi");
+      out.cakupan = opsiValid(x.cakupan, CAKUPAN_PRAKTIK, "belum");
+    }
+    return out;
+  });
+}
+function normalisasiPengendalian(raw) { return normalisasiBaris(raw, freshEvaluasiPengendalian, "kontrol"); }
+function normalisasiBestPractice(raw) { return normalisasiBaris(raw, freshBestPractice, "praktik"); }
+
+export function masalahPengendalian(x, fakta = []) {
+  if (!teksIsi(x.area) || !teksIsi(x.proses) || !teksIsi(x.kontrol)) return "Isi area, proses, dan pengendalian yang tersedia (atau tulis belum diketahui).";
+  if ((x.kecukupan !== "belum" || x.pelaksanaan !== "belum") && !teksIsi(x.bukti)) return "Jelaskan bukti dan lingkup pengujian sebelum menilai pengendalian.";
+  if (daftarId(x.faktaIds).some(id => !fakta.some(f => f.id === id && teksIsi(f.isi)))) return "Ada catatan terkait yang dihapus atau kosong. Periksa kembali tautannya.";
+  return "";
+}
+export function masalahBestPractice(x, fakta = []) {
+  if (!teksIsi(x.area) || !teksIsi(x.praktik) || !x.sumber?.length) return "Isi area, praktik kerja, dan sumber informasi.";
+  if (x.validasi !== "indikasi" && !teksIsi(x.bukti)) return "Jelaskan bukti efektivitas dan lingkup uji sebelum memilih status teruji.";
+  if (daftarId(x.faktaIds).some(id => !fakta.some(f => f.id === id && teksIsi(f.isi)))) return "Ada catatan terkait yang dihapus atau kosong. Periksa kembali tautannya.";
+  return "";
+}
+// Simpan draf tetap boleh. Konfirmasi final meminta bagian yang ditambahkan dilengkapi.
+export function masalahKonfirmasiAnalisis(data) {
+  const fakta = data.fakta || [];
+  const kontrol = data.evaluasiPengendalian || [];
+  const praktik = data.bestPractice || [];
+  for (let i = 0; i < kontrol.length; i++) {
+    const pesan = masalahPengendalian(kontrol[i], fakta);
+    if (pesan) return `Evaluasi pengendalian ${i + 1}: ${pesan}`;
+  }
+  for (let i = 0; i < praktik.length; i++) {
+    const pesan = masalahBestPractice(praktik[i], fakta);
+    if (pesan) return `Best Practice ${i + 1}: ${pesan}`;
+  }
+  const adaCatatan = fakta.some(f => teksIsi(f.isi)) || (data.insightWawancara || []).some(x => teksIsi(x.ringkasan)) || kontrol.some(x => teksIsi(x.bukti)) || praktik.length > 0;
+  if (!teksIsi(data.kesimpulan) || !adaCatatan) return "Isi kesimpulan dan minimal satu catatan audit, insight, bukti pengendalian, atau praktik kerja yang dicatat.";
+  return "";
+}
+
 export function freshAnalisis() {
   return {
     jenis: "bulanan",
@@ -252,6 +328,8 @@ export function freshAnalisis() {
     wawancara: [],
     ringkasanWawancaraPpt: "",
     insightWawancara: [],
+    evaluasiPengendalian: [],
+    bestPractice: [],
     hipotesis: [],
     kebiasaan: [],
     rencana: { dipilih: "", pendamping: "", durasi: "", ukuran: "" },
@@ -283,6 +361,8 @@ export function normalizeAnalisis(raw) {
     rencana: { ...f.rencana, ...(raw.rencana || {}) },
     fakta: Array.isArray(raw.fakta) ? raw.fakta : [],
     insightWawancara: Array.isArray(raw.insightWawancara) ? raw.insightWawancara : [],
+    evaluasiPengendalian: normalisasiPengendalian(raw.evaluasiPengendalian),
+    bestPractice: normalisasiBestPractice(raw.bestPractice),
     wawancara: Array.isArray(raw.wawancara) ? raw.wawancara : [],
     hipotesis: Array.isArray(raw.hipotesis) ? raw.hipotesis : [],
     kebiasaan: Array.isArray(raw.kebiasaan) ? raw.kebiasaan : [],
@@ -395,6 +475,38 @@ export function buatRingkasan({ data, namaCabang, periode, namaAcuan }) {
     );
   }
 
+  const kontrol = d.evaluasiPengendalian.filter(x => teksIsi(x.proses) || teksIsi(x.kontrol));
+  const praktik = d.bestPractice.filter(x => teksIsi(x.praktik));
+  const catatanTerkait = (x) => daftarId(x.faktaIds).map(id => {
+    const i = d.fakta.findIndex(f => f.id === id && teksIsi(f.isi));
+    return i < 0 ? "catatan tidak tersedia" : `catatan ${i + 1} (${d.fakta[i].aspek || "tanpa aspek"}, ${d.fakta[i].kepastian === "dugaan" ? "dugaan" : "fakta"})`;
+  }).join(", ");
+  if (kontrol.length) {
+    L.push("", "EVALUASI PENGENDALIAN INTERNAL");
+    kontrol.forEach(x => {
+      L.push(`- [${x.area || "Belum dipilih"}] ${x.proses || "Proses belum diisi"}`);
+      L.push(`  Pengendalian: ${teksIsi(x.kontrol) || "Belum dicatat"}`);
+      L.push(`  Kecukupan: ${labelOpsi(x.kecukupan, KECUKUPAN_KONTROL)} | Pelaksanaan: ${labelOpsi(x.pelaksanaan, PELAKSANAAN_KONTROL)}`);
+      if (catatanTerkait(x)) L.push(`  Rujukan: ${catatanTerkait(x)}`);
+      if (teksIsi(x.bukti)) L.push(`  Bukti/lingkup uji: ${teksIsi(x.bukti)}`);
+      if (teksIsi(x.kesimpulan)) L.push(`  Catatan auditor: ${teksIsi(x.kesimpulan)}`);
+      if (masalahPengendalian(x, d.fakta)) L.push("  Draf belum lengkap — jangan dianggap hasil uji final.");
+    });
+  }
+  if (praktik.length) {
+    L.push("", "BEST PRACTICE / PRAKTIK KERJA POSITIF");
+    praktik.forEach(x => {
+      L.push(`- [${x.area || "Belum dipilih"}] ${teksIsi(x.praktik)}`);
+      L.push(`  Validasi: ${labelOpsi(x.validasi, VALIDASI_PRAKTIK)} | Potensi penerapan: ${labelOpsi(x.cakupan, CAKUPAN_PRAKTIK)}`);
+      if (x.sumber.length) L.push(`  Sumber: ${x.sumber.join(", ")}`);
+      if (catatanTerkait(x)) L.push(`  Rujukan: ${catatanTerkait(x)}`);
+      if (teksIsi(x.bukti)) L.push(`  Bukti/lingkup uji: ${teksIsi(x.bukti)}`);
+      if (teksIsi(x.manfaat)) L.push(`  Manfaat yang diamati/diharapkan: ${teksIsi(x.manfaat)}`);
+      if (teksIsi(x.catatan)) L.push(`  Catatan auditor: ${teksIsi(x.catatan)}`);
+      if (masalahBestPractice(x, d.fakta)) L.push("  Draf belum lengkap — jangan dianggap praktik tervalidasi.");
+    });
+  }
+
   const r = d.rencana;
   if (r.dipilih.trim() || r.ukuran.trim()) {
     L.push("", "RENCANA UJI");
@@ -462,7 +574,7 @@ function Panduan() {
   return (
     <div style={{ padding: 24, maxWidth: 900 }}>
       <div style={kartu}>
-        <div style={judulKartu}>Alur 3 Fase Kunjungan Lapangan</div>
+        <div style={judulKartu}>Alur Analisis Toko</div>
         <div style={{ fontSize: 13, lineHeight: 1.6, marginBottom: 8 }}>
           Dirancang agar bisa diselesaikan dalam <b>satu hari kunjungan</b> tanpa mengorbankan ketajaman bukti. Aplikasi hanya menyiapkan struktur dan menjaga privasi; <b>kesimpulan tetap ditulis dan dikonfirmasi auditor</b>.
         </div>
@@ -664,7 +776,8 @@ export default function AnalisisToko({ profile }) {
 
   async function simpan() {
     if (!canEdit || loadingEntry || saving) return;
-    if (data.dikonfirmasi && (!data.kesimpulan.trim() || !(data.fakta.some(f => f.isi?.trim()) || data.insightWawancara.some(x=>x.ringkasan?.trim())))) { setError("Isi minimal satu catatan audit atau insight wawancara dan kesimpulan sebelum konfirmasi."); return; }
+    const masalah = masalahKonfirmasiAnalisis(data);
+    if (data.dikonfirmasi && masalah) { setError(masalah); return; }
     setSaving(true);
     setError(null);
     try {
@@ -720,8 +833,8 @@ export default function AnalisisToko({ profile }) {
   const header = (
     <div style={{ background: "var(--surface)", padding: "18px 28px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
       <div>
-        <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Analisis Toko V2</div>
-        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Catatan lapangan manual · Fakta, pendalaman, dan kesimpulan auditor</div>
+        <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Analisis Toko</div>
+        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Catatan lapangan, evaluasi pengendalian, dan kesimpulan auditor</div>
       </div>
       <div style={{ display: "flex", gap: 6 }}>
         <button className={tab === "analisis" ? "btn" : "btn-ghost"} onClick={() => setTab("analisis")}>Analisis</button>
@@ -1088,9 +1201,10 @@ export default function AnalisisToko({ profile }) {
         <div style={{ display: "flex", gap: 10, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn-ghost" onClick={salinRingkasan}>{disalin ? "Tersalin ✓" : "Salin teks"}</button>
           <label style={{ fontSize: 13, display: "flex", gap: 6, alignItems: "center", fontWeight: 500 }}>
-            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit || (!data.dikonfirmasi && (!data.kesimpulan.trim() || !(data.fakta.some(f=>f.isi?.trim()) || data.insightWawancara.some(x=>x.ringkasan?.trim()))))} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
+            <input type="checkbox" checked={!!data.dikonfirmasi} disabled={!canEdit || (!data.dikonfirmasi && !!masalahKonfirmasiAnalisis(data))} onChange={(e) => set("dikonfirmasi", e.target.checked)} />
             Sudah saya periksa dan konfirmasi sebagai auditor (simpan untuk export)
           </label>
+          {!data.dikonfirmasi && masalahKonfirmasiAnalisis(data) && <div style={{ ...kecil, width: "100%" }}>{masalahKonfirmasiAnalisis(data)}</div>}
         </div>
       </div>
     </>
@@ -1126,8 +1240,92 @@ export default function AnalisisToko({ profile }) {
     </>
   );
 
-  const selesai = [data.fakta.some(f=>f.isi?.trim()), data.wawancara.some(w=>Object.values(w.jawaban||{}).some(j=>j?.teks?.trim())) || data.hipotesis.some(h=>h.teks?.trim()), data.insightWawancara.some(x=>x.ringkasan?.trim()), !!data.kesimpulan.trim()];
-  const panel = { temuan: panelTemuan, wawancara: panelWawancara, insight: panelInsight, kesimpulan: panelKesimpulan }[langkah];
+  // Bagian ini opsional: tidak ada isian yang dibuat otomatis atau dihitung sebagai skor SOP.
+  const pilihanCatatan = (jenis, x) => {
+    const ids = daftarId(x.faktaIds);
+    const tersedia = data.fakta.filter(f => f.id && teksIsi(f.isi));
+    const hilang = ids.filter(id => !tersedia.some(f => f.id === id));
+    return <details style={{ marginBottom: 10 }}>
+      <summary style={{ cursor: "pointer", fontSize: 13 }}>Catatan terkait ({ids.length} dipilih) · opsional</summary>
+      <div style={{ maxHeight: 200, overflowY: "auto", marginTop: 8 }}>
+        {!tersedia.length && <div style={kecil}>Belum ada catatan pada tahap Konteks & Fakta. Tambahkan bukti langsung bila diperlukan.</div>}
+        {tersedia.map(f => <label key={f.id} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, padding: "5px 0" }}>
+          <input type="checkbox" checked={ids.includes(f.id)} disabled={!canEdit} onChange={e => ubahItem(jenis, x.id, { faktaIds: e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id) })} />
+          <span><b>{f.aspek || "Catatan"}</b> · {f.kepastian === "dugaan" ? "Dugaan" : "Fakta"}{f.sumber ? ` · ${f.sumber}` : ""}<br />{f.isi}</span>
+        </label>)}
+        {hilang.length > 0 && <div style={{ ...kecil, color: "var(--danger-text)" }}>Ada {hilang.length} catatan yang tidak tersedia. {canEdit && <button className="btn-ghost" onClick={() => ubahItem(jenis, x.id, { faktaIds: ids.filter(id => !hilang.includes(id)) })}>Hapus rujukan yang tidak tersedia</button>}</div>}
+      </div>
+    </details>;
+  };
+  const gridKontrol = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 215px), 1fr))", gap: 10, marginBottom: 10 };
+  const panelPengendalian = (
+    <>
+      <div style={{ ...kartu, borderLeft: "4px solid var(--gold)" }}>
+        <div style={judulKartu}>Pengendalian &amp; Best Practice</div>
+        <div style={kecil}>Isi hanya jika relevan. Gunakan catatan yang sudah ada, lalu tambahkan bukti yang diperlukan. Penilaian ini tidak mengubah skor audit, SOP, atau Berita Acara.</div>
+      </div>
+      <section style={kartu}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <div><div style={judulKartu}>Evaluasi Pengendalian Internal</div><div style={kecil}>Bedakan kecukupan kontrol dan pelaksanaannya. Belum diuji bukan berarti kontrol buruk.</div></div>
+          {canEdit && <button className="btn" onClick={() => ubah(d => ({ ...d, evaluasiPengendalian: [...d.evaluasiPengendalian, freshEvaluasiPengendalian()] }))}>+ Tambah evaluasi</button>}
+        </div>
+        {!data.evaluasiPengendalian.length && <div style={{ ...kecil, marginTop: 12 }}>Belum ada evaluasi. Bagian ini boleh dilewati.</div>}
+        {data.evaluasiPengendalian.map((x, i) => {
+          const edit = (k,v) => ubahItem("evaluasiPengendalian", x.id, { [k]:v });
+          const masalah = masalahPengendalian(x, data.fakta);
+          return <div key={x.id} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 14, marginTop: 12, display: "grid", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}><strong style={{ fontSize: 13 }}>Evaluasi {i+1}{x.proses ? ` · ${x.proses}` : ""}</strong><span style={{ ...kecil, color: masalah ? "var(--warning-text)" : "var(--success-text)" }}>{masalah ? "Draf belum lengkap" : "Catatan lengkap"}</span></div>
+            <div style={gridKontrol}>
+              <Field label="Area"><Pilih value={x.area} disabled={!canEdit} onChange={v => edit("area",v)} opsi={[["", "Pilih area"], ...AREA_PENGENDALIAN.map(v => [v,v])]} /></Field>
+              <Field label="Proses yang diperiksa"><Teks value={x.proses} disabled={!canEdit} onChange={v => edit("proses",v)} placeholder="mis. Penerimaan barang" /></Field>
+            </div>
+            {pilihanCatatan("evaluasiPengendalian",x)}
+            <Field label="Pengendalian yang tersedia"><Teks rows={2} value={x.kontrol} disabled={!canEdit} onChange={v => edit("kontrol",v)} placeholder="Mekanisme aktual; tulis belum diketahui jika belum diperiksa." /></Field>
+            <div style={gridKontrol}>
+              <Field label="Kecukupan pengendalian"><Pilih value={x.kecukupan} disabled={!canEdit} onChange={v => edit("kecukupan",v)} opsi={KECUKUPAN_KONTROL} /></Field>
+              <Field label="Konsistensi pelaksanaan"><Pilih value={x.pelaksanaan} disabled={!canEdit} onChange={v => edit("pelaksanaan",v)} opsi={PELAKSANAAN_KONTROL} /></Field>
+            </div>
+            <Field label="Bukti pengujian & batas sampel"><Teks rows={3} value={x.bukti} disabled={!canEdit} onChange={v => edit("bukti",v)} placeholder="Apa yang diperiksa, kapan, berapa sampel dan hasilnya. Wajib jika memilih hasil uji selain Belum diuji." /></Field>
+            <Field label="Kesimpulan / catatan auditor (opsional)"><Teks rows={2} value={x.kesimpulan} disabled={!canEdit} onChange={v => edit("kesimpulan",v)} placeholder="Pisahkan kelemahan desain, pelaksanaan, dan hal yang belum diketahui." /></Field>
+            {masalah && <div style={{ ...kecil, color: "var(--warning-text)" }}>{masalah}</div>}
+            {canEdit && <button className="btn-ghost" style={{ justifySelf: "start", color: "var(--danger-text)" }} onClick={() => { if (window.confirm("Hapus evaluasi pengendalian ini?")) hapusItem("evaluasiPengendalian",x.id); }}>Hapus evaluasi</button>}
+          </div>;
+        })}
+      </section>
+      <section style={kartu}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <div><div style={judulKartu}>Best Practice</div><div style={kecil}>Catat praktik kerja yang berpotensi efektif. Skor tinggi saja bukan bukti efektivitas.</div></div>
+          {canEdit && <button className="btn" onClick={() => ubah(d => ({ ...d, bestPractice: [...d.bestPractice, freshBestPractice()] }))}>+ Tambah Best Practice</button>}
+        </div>
+        {!data.bestPractice.length && <div style={{ ...kecil, marginTop: 12 }}>Belum ada praktik kerja yang dicatat. Bagian ini boleh dilewati.</div>}
+        {data.bestPractice.map((x,i) => {
+          const edit = (k,v) => ubahItem("bestPractice",x.id,{[k]:v});
+          const masalah = masalahBestPractice(x,data.fakta);
+          return <div key={x.id} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 14, marginTop: 12, display: "grid", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}><strong style={{fontSize:13}}>Praktik {i+1}</strong><span style={{ ...kecil, color: masalah ? "var(--warning-text)" : "var(--success-text)" }}>{masalah ? "Draf belum lengkap" : "Catatan lengkap"}</span></div>
+            <Field label="Area"><Pilih value={x.area} disabled={!canEdit} onChange={v => edit("area",v)} opsi={[["", "Pilih area"], ...AREA_PENGENDALIAN.map(v => [v,v])]} /></Field>
+            <Field label="Praktik kerja yang ditemukan"><Teks rows={3} value={x.praktik} disabled={!canEdit} onChange={v => edit("praktik",v)} placeholder="Jelaskan tindakan atau kebiasaan konkret yang benar-benar ditemukan." /></Field>
+            {pilihanCatatan("bestPractice",x)}
+            <Field label="Sumber informasi"><div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12.5 }}>{SUMBER_PRAKTIK.map(v => <label key={v}><input type="checkbox" checked={x.sumber.includes(v)} disabled={!canEdit} onChange={e => edit("sumber",e.target.checked ? [...x.sumber,v] : x.sumber.filter(k => k!==v))} /> {v}</label>)}</div></Field>
+            <Field label="Manfaat (opsional)"><Teks rows={2} value={x.manfaat} disabled={!canEdit} onChange={v => edit("manfaat",v)} placeholder="Bedakan manfaat yang sudah diamati dan yang masih diharapkan." /></Field>
+            <Field label="Bukti efektivitas & batas uji"><Teks rows={3} value={x.bukti} disabled={!canEdit} onChange={v => edit("bukti",v)} placeholder="Hasil pengamatan, sampel, atau perbandingan relevan. Wajib bila memilih teruji/tervalidasi." /></Field>
+            <div style={gridKontrol}>
+              <Field label="Status validasi"><Pilih value={x.validasi} disabled={!canEdit} onChange={v => edit("validasi",v)} opsi={VALIDASI_PRAKTIK} /></Field>
+              <Field label="Potensi penerapan"><Pilih value={x.cakupan} disabled={!canEdit} onChange={v => edit("cakupan",v)} opsi={CAKUPAN_PRAKTIK} /></Field>
+            </div>
+            <div style={kecil}>Potensi penerapan bukan persetujuan implementasi lintas cabang. Sesuaikan dengan konteks dan hasil validasi.</div>
+            <Field label="Catatan / rekomendasi auditor (opsional)"><Teks rows={2} value={x.catatan} disabled={!canEdit} onChange={v => edit("catatan",v)} placeholder="Prasyarat, cabang yang relevan, atau usulan pengujian lanjutan." /></Field>
+            {masalah && <div style={{ ...kecil, color: "var(--warning-text)" }}>{masalah}</div>}
+            {canEdit && <button className="btn-ghost" style={{ justifySelf: "start", color: "var(--danger-text)" }} onClick={() => { if(window.confirm("Hapus catatan praktik ini?")) hapusItem("bestPractice",x.id); }}>Hapus Best Practice</button>}
+          </div>;
+        })}
+      </section>
+      <div style={kecil}>Gunakan bukti anonim jika berasal dari wawancara. Simpan draf kapan saja; konfirmasi akhir tetap dilakukan auditor pada tahap berikutnya.</div>
+    </>
+  );
+
+  const selesai = [data.fakta.some(f=>f.isi?.trim()), data.wawancara.some(w=>Object.values(w.jawaban||{}).some(j=>j?.teks?.trim())) || data.hipotesis.some(h=>h.teks?.trim()), data.insightWawancara.some(x=>x.ringkasan?.trim()), (data.evaluasiPengendalian.length + data.bestPractice.length > 0) && data.evaluasiPengendalian.every(x => !masalahPengendalian(x,data.fakta)) && data.bestPractice.every(x => !masalahBestPractice(x,data.fakta)), !!data.kesimpulan.trim()];
+  const panel = { temuan: panelTemuan, wawancara: panelWawancara, insight: panelInsight, pengendalian: panelPengendalian, kesimpulan: panelKesimpulan }[langkah];
 
   return (
     <div style={{ flex: 1 }}>
