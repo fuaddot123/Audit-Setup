@@ -1,5 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { supabase } from "../lib/supabaseClient";
+import { readRiskData } from "../lib/riskData";
+import { localDate, cutoffFor, buildBranchRows, branchSummary, sortPriority, assessmentScore } from "../lib/riskConfig";
 
 const DAY_HEADERS = ["Senin", "Selasa", "Rabu", "Kamis", "Jum'at", "Sabtu", "Minggu"];
 const PALETTE = ["#F4B740", "#EC4899", "#8B5CF6", "#22D3EE", "#34D399", "#F97316", "#60A5FA", "#F472B6", "#A3E635", "#FB7185"];
@@ -62,7 +64,7 @@ function assignLanes(events) {
 const EMPTY_FORM = { branch_id: "", start_date: "", end_date: "", notes: "" };
 const ISOLATION_START_PERIOD = "2026-08-01"; // format tanggal (bukan "YYYY-MM"), sesuai kolom start_date
 
-export default function Timeline({ profile, onSelect }) {
+export default function Timeline({ profile, onSelect, riskSnapshot }) {
   const [current, setCurrent] = useState(() => { const n = new Date(); return { year: n.getFullYear(), month: n.getMonth() }; });
   const [branches, setBranches] = useState([]);
   const [auditors, setAuditors] = useState([]);
@@ -82,6 +84,30 @@ export default function Timeline({ profile, onSelect }) {
   // RLS — submitted_by wajib sama dengan pengguna yang benar-benar login.
   const canManage = profile?.role === "auditor" && !profile?.liatSebagai;
   const isolate = profile?.role === "auditor";
+  const planningPeriod = `${current.year}-${String(current.month+1).padStart(2,"0")}`;
+  const evidencePeriod = planningPeriod < localDate().slice(0,7) ? planningPeriod : localDate().slice(0,7);
+  const evidenceCutoff = cutoffFor(evidencePeriod);
+  const riskAllowed = ["auditor","super_admin"].includes(profile?.roleAsli||profile?.role) && ["auditor","super_admin"].includes(profile?.role);
+  const liveRisk = riskAllowed && riskSnapshot?.period === evidencePeriod && riskSnapshot?.cutoff === evidenceCutoff ? riskSnapshot : null;
+  const [planningData,setPlanningData] = useState(null);
+  const [planningError,setPlanningError] = useState(null);
+  const [planningLoading,setPlanningLoading] = useState(false);
+  const [planningRefresh,setPlanningRefresh] = useState(0);
+  const [showPlanning,setShowPlanning] = useState(true);
+  useEffect(() => {
+    let cancelled=false;
+    setPlanningData(null);setPlanningError(null);setPlanningLoading(false);
+    if(!riskAllowed||liveRisk||!profile?.id)return () => { cancelled=true; };
+    setPlanningLoading(true);
+    readRiskData(profile,evidencePeriod).then(d=>{if(!cancelled)setPlanningData({period:evidencePeriod,cutoff:evidenceCutoff,rows:buildBranchRows(d.branches,d.raw,evidenceCutoff),drafts:{}});}).catch(e=>{if(!cancelled)setPlanningError(e.message);}).finally(()=>{if(!cancelled)setPlanningLoading(false);});
+    return () => {cancelled=true;};
+  },[riskAllowed,!!liveRisk,profile?.id,profile?.role,evidencePeriod,evidenceCutoff,planningRefresh]);
+  const planning=liveRisk||(planningData?.period===evidencePeriod&&planningData?.cutoff===evidenceCutoff?planningData:null);
+  const periodEvents=rawEvents.filter(e=>String(e.start_date||"").slice(0,7)<=planningPeriod&&String(e.end_date||e.start_date||"").slice(0,7)>=planningPeriod);
+  const scheduledIds=new Set(periodEvents.filter(e=>e.branch_id!=null).map(e=>String(e.branch_id)));
+  const visitedIds=new Set(periodEvents.filter(e=>e.status==="Sudah Visit"&&e.branch_id!=null).map(e=>String(e.branch_id)));
+  const priorityRows=useMemo(()=>planning?sortPriority(planning.rows,planning.drafts):[],[planning]);
+
 
   useEffect(() => { loadAll(); }, []);
   useEffect(() => { loadHolidays(current.year); }, [current.year]);
@@ -157,6 +183,13 @@ export default function Timeline({ profile, onSelect }) {
     setShowModal(true);
   }
 
+  function planBranch(row, focus) {
+    if(!canManage || scheduledIds.has(row.id))return;
+    setEditingId(null);setStatusNoteDraft("");
+    setForm({...EMPTY_FORM,branch_id:row.id,notes:`Fokus pemeriksaan: ${focus}`});
+    setShowModal(true);
+  }
+
   function openEdit(rawEvent) {
     const isOwner = canManage && rawEvent.auditor_id === profile?.id;
     if (!isOwner) {
@@ -206,13 +239,15 @@ export default function Timeline({ profile, onSelect }) {
     setSaving(true);
     setError(null);
     try {
+      const branch = branches.find(b => String(b.id) === String(form.branch_id));
+      if (!branch) throw new Error("Cabang tidak ditemukan.");
       const payload = {
-        branch_id: parseInt(form.branch_id, 10),
+        branch_id: branch.id,
         auditor_id: profile.id,
         start_date: form.start_date,
         end_date: form.end_date < form.start_date ? form.start_date : form.end_date,
         notes: form.notes || null,
-        color: branchColor(parseInt(form.branch_id, 10)),
+        color: branchColor(branch.id),
         created_by: profile.id,
         ...(editingId ? {} : { status: "Terjadwal" }),
       };
@@ -261,7 +296,7 @@ export default function Timeline({ profile, onSelect }) {
   if (loading) return <div style={{ padding: 40, color: "var(--text-secondary)" }}>Memuat data…</div>;
 
   return (
-    <div style={{ flex: 1 }}>
+    <div style={{ flex: 1, minWidth: 0 }}>
       <div style={{ background: "var(--surface)", padding: "18px 28px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div>
           <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Timeline</div>
@@ -276,6 +311,13 @@ export default function Timeline({ profile, onSelect }) {
       </div>
 
       {error && <div style={{ margin: "14px 28px 0", background: "var(--danger-bg)", border: "1px solid rgba(248,113,113,0.35)", color: "var(--danger-text)", padding: "10px 14px", borderRadius: 8, fontSize: 13 }}>{error}</div>}
+
+      {riskAllowed && <section style={{margin:"20px 24px 0",padding:18,background:"var(--surface)",border:"1px solid var(--border)",borderRadius:12}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><h3 style={{margin:"0 0 5px",fontSize:16}}>Prioritas Kunjungan</h3><div style={{fontSize:12,color:"var(--text-secondary)"}}>Target minimal 8 cabang per bulan. Pilih cabang berdasarkan risiko dan pemerataan cakupan.</div></div><div style={{display:"flex",gap:8}}>{!liveRisk&&<button className="btn-ghost" disabled={planningLoading} onClick={()=>setPlanningRefresh(n=>n+1)}>Muat ulang</button>}<button className="btn-ghost" onClick={()=>setShowPlanning(v=>!v)}>{showPlanning?"Sembunyikan":"Tampilkan"}</button></div></div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10,marginTop:14}}>{[["Target cabang",8],["Cabang dalam jadwal",scheduledIds.size],["Status sudah visit",visitedIds.size],["Kekurangan jadwal",Math.max(0,8-scheduledIds.size)]].map(([k,v])=><div key={k} style={{padding:12,borderRadius:10,background:"var(--surface-alt)"}}><div style={{fontSize:12,color:"var(--text-secondary)"}}>{k}</div><strong className="display" style={{fontSize:23}}>{v}</strong></div>)}</div>
+        <p style={{fontSize:12,color:"var(--text-secondary)",lineHeight:1.6}}>Hitungan cabang unik dari jadwal yang dapat diakses, bukan realisasi KPI. {liveRisk?"Menggunakan penilaian Risk Assessment dalam sesi ini.":"Menggunakan indikasi historis; belum ada penilaian auditor yang tersedia untuk periode bukti ini."} Batas bukti: {evidenceCutoff}.</p>
+        {showPlanning&&<>{planningLoading?<p style={{color:"var(--text-secondary)"}}>Memuat bukti audit…</p>:planningError?<p role="alert" style={{color:"var(--danger-text)"}}>Data prioritas tidak tersedia: {planningError}</p>:planning?<><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr>{["Urutan","Cabang","Dasar prioritas","Audit terakhir (indikasi)","Fokus pemeriksaan","Jadwal"].map(h=><th key={h} style={{textAlign:"left",padding:10,background:"var(--surface-alt)",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead><tbody>{priorityRows.map((r,i)=>{const sum=branchSummary(r,planning.drafts[r.id]),signals=r.areas.filter(a=>a.evidence.some(e=>e.signal)),ranked=r.areas.map(a=>({a,sc:assessmentScore(planning.drafts[r.id]?.[a.id],a)})).filter(x=>x.sc!=null).sort((a,b)=>b.sc-a.sc),top=ranked[0]?.a;const focus=top?(planning.drafts[r.id]?.[top.id]?.focus||top.focus):signals.length?`Validasi indikasi ${signals.map(a=>a.label).join(", ")}.`:"Pemetaan kondisi dan verifikasi data historis.";const tone=sum.level==="Tinggi"?"var(--danger-text)":sum.level==="Sedang"?"var(--warning-text)":sum.level==="Rendah"?"var(--success-text)":"var(--text-secondary)";const cell={padding:10,borderBottom:"1px solid var(--border)",verticalAlign:"top"};return <tr key={r.id}><td style={cell}>{i+1}</td><td style={cell}><strong>{r.name}</strong></td><td style={cell}><strong style={{color:tone}}>{sum.level}</strong><div style={{color:"var(--text-secondary)"}}>{sum.count}/{r.areas.length} area dinilai{!sum.complete?" · belum lengkap":""}</div>{signals.length>0&&<div style={{marginTop:4}}>Sinyal: {signals.map(a=>a.label).join(", ")}</div>}</td><td style={cell}>{r.lastVisit||"Belum diketahui"}{r.days!=null&&<div>{r.days} hari</div>}</td><td style={{...cell,minWidth:210}}>{focus}</td><td style={cell}>{visitedIds.has(r.id)?"Sudah Visit":scheduledIds.has(r.id)?"Sudah terjadwal":canManage?<button className="btn-ghost" onClick={()=>planBranch(r,focus)}>+ Jadwalkan</button>:"Belum terjadwal"}</td></tr>;})}</tbody></table></div><p style={{fontSize:12,color:"var(--text-secondary)"}}>Urutan adalah rekomendasi, bukan keputusan final. Cabang tanpa bukti tidak dianggap aman. Pertimbangkan cabang yang lama belum diperiksa, meskipun skornya rendah.</p></>:null}{onSelect&&<button className="btn-ghost" onClick={()=>onSelect("risk_assessment",null)}>Buka Risk Assessment</button>}</>}
+      </section>}
 
       <div style={{ padding: 24 }}>
         <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden" }}>
