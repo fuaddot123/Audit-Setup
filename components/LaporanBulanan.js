@@ -1,10 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { calcWeightedFromRecord, CATS, CONDITION_ITEMS, isLegacyChecklistRecord, listFailedItems, nowPeriode, periodeLabel, addMonthsToPeriod } from "../lib/sopConfig";
 import { kesehatanStatusInfo, serviceStatusInfo, laptopStatusInfo } from "../lib/stokConfig";
 import { INVENTARIS_CATEGORIES } from "./AuditInventaris";
 import { bentukPerItem, statusKategori } from "../lib/format-ba";
-import { normalizeAnalisis, STATUS_HIPOTESIS } from "./AnalisisToko";
+import { normalizeAnalisis, STATUS_HIPOTESIS, KECUKUPAN_KONTROL, PELAKSANAAN_KONTROL, VALIDASI_PRAKTIK, CAKUPAN_PRAKTIK, masalahPengendalian, masalahBestPractice } from "./AnalisisToko";
 import BranchMultiSelect from "./BranchMultiSelect";
 import { sortBranches } from "../lib/branchOrder";
 import { kpiItemsFor, calcKPI, totalKpiInfo } from "../lib/kpiConfig";
@@ -330,7 +330,141 @@ async function saveStablePptx(pptx, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+// Monthly Audit Review: only confirmed Analisis Toko, no writes to source audit records.
+const reviewText = v => typeof v === "string" ? v.trim() : "";
+const reviewPct = v => v == null || !Number.isFinite(v) ? "—" : `${(v * 100).toFixed(1)}%`;
+const reviewLabel = (opts, value) => opts.find(([key]) => key === value)?.[1] || "Belum ditentukan";
+const reviewMean = values => { const valid = values.filter(v => Number.isFinite(v)); return valid.length ? valid.reduce((a,b)=>a+b,0)/valid.length : null; };
+
+function buildMonthlyReview({period, branches, allBr, rows, analisisByBranch, sopHist, invHist, baRows, kpiRows, profiles, kepatuhanAvg, kesNow}) {
+  const scoped = new Set(branches.map(b=>String(b.id)));
+  const validSop = rows.filter(r=>auditValid(r.sopCur));
+  const comparisonRows = rows.filter(r=>auditValid(r.sopCur)||auditValid(r.invCur)).map(r=>({branch:r.branch,...analisisBerulang(temuanMapOf(r.sopCur,r.invCur),riwayatCabang(r.branch.id,sopHist,invHist))}));
+  const previous = comparisonRows.reduce((n,r)=>n+r.prevCount,0);
+  const notRepeated = comparisonRows.reduce((n,r)=>n+r.diperbaiki.length,0);
+  const dominant = new Map(), recurring = new Map();
+  const add = (map, f, branch, streak=0) => {
+    const key = `${f.src}|${normTemuan(f.text)}`;
+    if (!map.has(key)) map.set(key,{key,text:f.text,source:f.src,branches:[],streak:0});
+    const x=map.get(key); if(!x.branches.includes(branch)) x.branches.push(branch); x.streak=Math.max(x.streak,streak);
+  };
+  rows.forEach(r=>temuanMapOf(r.sopCur,r.invCur).map.forEach(f=>add(dominant,f,r.branch.name)));
+  comparisonRows.forEach(r=>r.berulang.forEach(f=>add(recurring,f,r.branch.name,f.streak)));
+  const sorted = map=>[...map.values()].sort((a,b)=>b.branches.length-a.branches.length||b.streak-a.streak||a.text.localeCompare(b.text));
+  const patterns=sorted(recurring), findings=sorted(dominant);
+  const cash=rows.filter(r=>r.sisa!==null&&r.sisa<0);
+  const stock=rows.filter(r=>r.kesPct!==null&&r.kesPct<0.7);
+  const service=rows.filter(r=>{const d=r.svcCurDetail;if(!d?.hasData||d.tidakVisit||d.cabangBaru)return false;return d.isLegacy?(d.totalUnit>0&&serviceStatusInfo(d.ratio).lbl==="Perlu Perhatian"):((d.totalUnitLaptop>0&&laptopStatusInfo(d.ratioLaptop).lbl==="Perlu Perhatian")||(d.totalUnitAksesoris>0&&serviceStatusInfo(d.ratioAksesoris).lbl==="Perlu Perhatian"));});
+  const damaged=rows.filter(r=>auditValid(r.invCur)&&Object.values(r.invCur.data?.categories||{}).some(x=>x?.status==="Rusak"));
+  const validBA=(baRows||[]).filter(e=>scoped.has(String(e.branch_id))&&!e.tidak_visit);
+  const baBranches=new Set(validBA.map(e=>String(e.branch_id)));
+  const stockLines=validBA.flatMap(e=>[...(Array.isArray(e.stock_opname_kat1)?e.stock_opname_kat1:[]),...(Array.isArray(e.stock_opname_kat2)?e.stock_opname_kat2:[])]).filter(r=>r&&reviewText(r.nama));
+  const target=kpiItemsFor(period).find(k=>k.key==="coverage")?.target;
+  const kpi=(kpiRows||[]).map(k=>{
+    const name=(profiles||[]).find(p=>p.id===k.auditor_id)?.full_name||"Auditor";
+    const {total}=calcKPI({coverage:k.realisasi_coverage,kepatuhan_sop:k.realisasi_kepatuhan_sop,temuan_berulang:k.realisasi_temuan_berulang,temuan_audit:k.realisasi_temuan_audit,ketepatan_laporan:k.realisasi_ketepatan_laporan},period);
+    return {name,total,coverage:k.realisasi_coverage,temuan:k.realisasi_temuan_audit};
+  });
+  const insights=[], controls=[], practices=[];
+  const push=(arr,id,branch,title,body,selected,status="")=>{if(reviewText(body))arr.push({id,branch,title,body,status,selected});};
+  if(patterns.length)push(insights,"pattern", "Lintas cabang", "Pola temuan berulang", `${patterns[0].text}: ${patterns[0].branches.join(", ")} (hingga ${patterns[0].streak} audit). Indikasi pola, bukan bukti penyebab sistemik.`,false);
+  if(previous)push(insights,"comparison","Lintas cabang","Perbandingan audit",`${notRepeated} dari ${previous} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan.`,false);
+  let confirmedCount=0,draftCount=0;
+  branches.forEach(b=>{
+    const entries=analisisByBranch[b.id]||[];
+    const entry=entries.find(e=>e.data?.dikonfirmasi===true);
+    if(!entry){if(entries.length)draftCount++;return;}
+    confirmedCount++;
+    const d=normalizeAnalisis(entry.data);
+    const prefix=String(b.id)+":"+String(entry.id);
+    // Ringkasan yang telah dipilih auditor; jangan ekspor jawaban wawancara mentah.
+    push(insights,prefix+":summary",b.name,"Ringkasan wawancara",d.ringkasanWawancaraPpt,true,"Keterangan narasumber; bukan fakta otomatis");
+    d.insightWawancara.filter(x=>x.laporan&&reviewText(x.ringkasan)).forEach((x,i)=>push(insights,prefix+":interview:"+i,b.name,"Insight wawancara",[x.ringkasan,x.dampak&&`Dampak yang disampaikan: ${x.dampak}`,x.rekomendasi&&`Usulan: ${x.rekomendasi}`,x.divisi&&`Divisi: ${x.divisi}`,x.pic&&`PIC usulan: ${x.pic}`,x.target&&`Target: ${x.target}`].filter(Boolean).join("\n"),true,x.validasi||"Disampaikan narasumber"));
+    push(insights,prefix+":analysis",b.name,"Insight analisis",d.pptRingkas||d.kesimpulan,false,d.keyakinan==="fakta"?"Kesimpulan berstatus fakta":"Kesimpulan berstatus dugaan");
+    (d.evaluasiPengendalian||[]).forEach((x,i)=>{
+      if(masalahPengendalian(x,d.fakta))return;
+      const status=`Kecukupan: ${reviewLabel(KECUKUPAN_KONTROL,x.kecukupan)} · Pelaksanaan: ${reviewLabel(PELAKSANAAN_KONTROL,x.pelaksanaan)}`;
+      push(controls,prefix+":control:"+i,b.name,`${x.area} — ${x.proses}`,[`Pengendalian: ${x.kontrol}`,status,x.bukti&&`Bukti/lingkup uji: ${x.bukti}`,x.kesimpulan&&`Kesimpulan auditor: ${x.kesimpulan}`].filter(Boolean).join("\n"),x.kecukupan!=="belum"||x.pelaksanaan!=="belum");
+    });
+    (d.bestPractice||[]).forEach((x,i)=>{
+      if(masalahBestPractice(x,d.fakta))return;
+      const status=reviewLabel(VALIDASI_PRAKTIK,x.validasi);
+      push(practices,prefix+":practice:"+i,b.name,x.area,[x.praktik,`Validasi: ${status}`,x.sumber.length&&`Sumber: ${x.sumber.join(", ")}`,x.bukti&&`Bukti/lingkup uji: ${x.bukti}`,x.manfaat&&`Manfaat: ${x.manfaat}`,`Potensi penerapan: ${reviewLabel(CAKUPAN_PRAKTIK,x.cakupan)}`,x.catatan&&`Catatan: ${x.catatan}`].filter(Boolean).join("\n"),x.validasi==="validasi",status);
+    });
+  });
+  const sopRated=validSop.filter(r=>!r.sopCur?.data?.cabang_baru&&Number.isFinite(r.sopScore));
+  const lines=[
+    `${validSop.length} dari ${branches.length} cabang dalam pilihan memiliki pemeriksaan SOP tercatat (termasuk cabang baru); ${branches.length-validSop.length} belum memiliki pemeriksaan SOP valid pada periode ini.`,
+    sopRated.length?`${sopRated.filter(r=>r.sopScore>=80).length} dari ${sopRated.length} cabang non-baru dengan data SOP berkategori Baik atau Sangat Baik.`:"Belum ada data SOP non-baru yang dapat diringkas.",
+    previous?`${notRepeated} dari ${previous} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan; ${comparisonRows.reduce((n,r)=>n+r.berulang.length,0)} temuan berulang (kejadian per cabang).` : "Belum tersedia pembanding temuan sebelumnya yang memadai.",
+    patterns.length?`Pola berulang terluas: ${patterns[0].text} (${patterns[0].branches.length} cabang; hingga ${patterns[0].streak} audit). Penyebab lintas cabang masih perlu diuji.`:"Tidak ada temuan berulang yang teridentifikasi pada data pembanding yang tersedia.",
+    `${cash.length} cabang dengan saldo kas kecil negatif (dari ${rows.filter(r=>r.sisa!==null).length} cabang dengan data kas); ${stock.length} cabang dengan kesehatan stok di bawah 70% (dari ${rows.filter(r=>r.kesPct!==null).length} dengan data stok); ${service.length} cabang dengan indikator service perlu perhatian; ${damaged.length} cabang memiliki inventaris berstatus rusak. Angka hanya dari sumber tersedia, bukan penetapan tingkat risiko.`
+  ];
+  const actions=[];
+  const action=(title,body,pic="")=>actions.push({id:"rec-"+actions.length,title,body,pic,priority:"Belum ditentukan",target:""});
+  if(cash.length)action("Kas kecil",`Rekonsiliasi saldo negatif pada ${cash.map(r=>r.branch.name).join(", ")}; periksa bukti transaksi dan saldo fisik.`,"Finance / Leader");
+  if(patterns.length)action("Temuan berulang",`Evaluasi pengendalian terkait ${patterns[0].text}; verifikasi pelaksanaan dan bukti pada audit berikutnya.`,"Operasional / Leader");
+  if(stock.length)action("Persediaan",`Telusuri penyebab indikator kesehatan stok di bawah 70% pada ${stock.map(r=>r.branch.name).join(", ")}.`,"Operasional");
+  if(service.length)action("Service",`Evaluasi indikator service yang perlu perhatian pada ${service.map(r=>r.branch.name).join(", ")}.`,"Tim Service");
+  if(damaged.length)action("Inventaris",`Periksa kerusakan inventaris pada ${damaged.map(r=>r.branch.name).join(", ")}; prioritaskan dampak keamanan atau operasional.`,"Maintenance");
+  if(findings.length)action("Kepatuhan","Tindak lanjuti temuan yang tercatat dan verifikasi bukti perbaikan.","Leader / Auditor");
+  if(!actions.length)action("Verifikasi","Lanjutkan monitoring dan lengkapi data yang belum tersedia sebelum menyimpulkan kondisi risiko.","Auditor");
+  const sourceCount=(k)=>rows.filter(r=>r[k]?.hasData&&!r[k]?.tidakVisit).length;
+  const svcValid=rows.map(r=>r.svcCurDetail).filter(d=>d?.hasData&&!d.tidakVisit&&!d.cabangBaru);
+  const svcLaptopAvg=reviewMean(svcValid.filter(d=>!d.isLegacy&&d.totalUnitLaptop>0).map(d=>d.ratioLaptop));
+  const svcAksesorisAvg=reviewMean(svcValid.filter(d=>!d.isLegacy&&d.totalUnitAksesoris>0).map(d=>d.ratioAksesoris));
+  const svcLegacyAvg=reviewMean(svcValid.filter(d=>d.isLegacy&&d.totalUnit>0).map(d=>d.ratio));
+  const metrics=[
+    ["Master cabang",String(allBr.length)], ["Cabang dipilih",String(branches.length)], ["Target KPI coverage",target==null?"—":`${target} cabang`],
+    ["SOP tercatat",`${validSop.length}/${branches.length}`], ["Cakupan master (SOP)",allBr.length?reviewPct(validSop.length/allBr.length):"—"],
+    ["Rata-rata skor Audit SOP",reviewPct(reviewMean(sopRated.map(r=>r.sopScore/100)))], ["Kepatuhan gabungan",reviewPct(kepatuhanAvg)], ["Kesehatan stok",reviewPct(kesNow)],
+    ["Service Ratio",`${sourceCount("svcCurDetail")} cabang dengan data`], ["Rata-rata service laptop",reviewPct(svcLaptopAvg)], ["Rata-rata service aksesoris",reviewPct(svcAksesorisAvg)], ...(svcLegacyAvg===null?[]:[["Rata-rata service format lama",reviewPct(svcLegacyAvg)]]), ["Kas kecil",`${sourceCount("keuCurDetail")} cabang dengan data · ${cash.length} minus`],
+    ["Inventaris",`${rows.filter(r=>auditValid(r.invCur)).length} cabang dengan data · ${damaged.length} rusak`], ["Stock opname (BA)",`${baBranches.size} cabang · ${stockLines.filter(r=>r.status==="Selisih").length} baris selisih dari ${stockLines.length} baris tercatat`],
+    ["Analisis Toko",`${confirmedCount} cabang terkonfirmasi · ${draftCount} hanya draf`], ["Monitoring Display","Skor belum tersedia di sumber laporan ini"]
+  ];
+  const items=[...insights,...controls,...practices];
+  return {period, metrics,kpi, findings,patterns,comparisonRows,previous,notRepeated,insights,controls,practices,confirmedCount,draftCount, scope:branches.map(b=>b.name), master:allBr.length,
+    initial:{conclusion:lines.join("\n\n"),actions,selected:Object.fromEntries(items.map(x=>[x.id,x.selected])),custom:[],confirmed:false}};
+}
+
+function monthlyReviewErrors(draft) {
+  if(!reviewText(draft?.conclusion))return "Isi kesimpulan audit.";
+  if(!draft.actions?.length||draft.actions.some(x=>!reviewText(x.title)||!reviewText(x.body)))return "Isi minimal satu rekomendasi dengan judul dan isi yang lengkap.";
+  if(draft.custom?.some(x=>!reviewText(x.body)))return "Lengkapi atau hapus insight tambahan yang masih kosong.";
+  if(!draft.confirmed)return "Konfirmasi bahwa isi laporan telah ditinjau.";
+  return "";
+}
+
+function MonthlyAuditReview({review,draft,setDraft,onExport,onBack,generating,progress}) {
+  const [tab,setTab]=useState("summary");
+  const tabs=[["summary","Ringkasan Audit"],["patterns","Temuan & Pola"],["insights","Key Audit Insights"],["controls","Pengendalian & Best Practice"],["final","Kesimpulan & Rekomendasi"]];
+  const update=fn=>setDraft(old=>({...fn(old),confirmed:false}));
+  const panel={background:"var(--surface)",border:"1px solid var(--border)",borderRadius:14,padding:18,minWidth:0};
+  const muted={fontSize:12,color:"var(--text-secondary)",lineHeight:1.55};
+  const textArea={width:"100%",fontFamily:"inherit",lineHeight:1.6,resize:"vertical"};
+  const selection=(items,empty)=>items.length?items.map(x=><label key={x.id} style={{...panel,padding:14,display:"flex",alignItems:"flex-start",gap:12,cursor:"pointer"}}><input type="checkbox" disabled={generating} checked={!!draft.selected[x.id]} onChange={e=>update(d=>({...d,selected:{...d.selected,[x.id]:e.target.checked}}))}/><span style={{flex:1,minWidth:0}}><strong>{x.branch} · {x.title}</strong>{x.status&&<div style={{...muted,marginTop:4,color:"var(--warning-text)"}}>{x.status}</div>}<div style={{fontSize:13,whiteSpace:"pre-wrap",overflowWrap:"anywhere",lineHeight:1.6,marginTop:8}}>{x.body}</div></span></label>):<div style={muted}>{empty}</div>;
+  const table=(items,repeat)=>items.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Temuan","Sumber","Jumlah cabang","Cabang",...(repeat?["Pengulangan tertinggi"]:[])].map(t=><th key={t} style={{textAlign:"left",padding:10,background:"var(--surface-alt)",borderBottom:"1px solid var(--border)"}}>{t}</th>)}</tr></thead><tbody>{items.map(x=><tr key={x.key}>{[x.text,x.source==="sop"?"SOP":"Inventaris",x.branches.length,x.branches.join(", "),...(repeat?[`${x.streak} audit`]:[])].map((v,i)=><td key={i} style={{padding:10,borderBottom:"1px solid var(--border)",verticalAlign:"top"}}>{v}</td>)}</tr>)}</tbody></table></div>:<p style={muted}>Tidak ada temuan teridentifikasi dari data yang tersedia.</p>;
+  const newId=()=>typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
+  return <section style={{padding:"0 24px 28px",maxWidth:1440}}><div style={panel}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:16,flexWrap:"wrap"}}><div><div className="display" style={{fontSize:25,fontWeight:600}}>Monthly Audit Review</div><p style={{...muted,margin:"6px 0"}}>{periodeLabel(review.period)} · {review.scope.length} cabang dipilih · Draf dalam sesi halaman ini</p></div><button className="btn-ghost" disabled={generating} onClick={onBack}>Kembali ke pilihan laporan</button></div>
+    <div style={{...muted,margin:"12px 0",padding:10,borderRadius:8,background:"var(--surface-alt)"}}>Review menggunakan snapshot data yang sama dengan export PPT. Jika data sumber berubah, kembali dan muat ulang review. Belum tersimpan permanen. Cakupan SOP bukan pengganti realisasi KPI/visit.</div>
+    <nav aria-label="Bagian review" style={{display:"flex",flexWrap:"wrap",gap:7,margin:"16px 0 20px"}}>{tabs.map(([id,name])=><button key={id} className={tab===id?"btn":"btn-ghost"} disabled={generating} onClick={()=>setTab(id)}>{name}</button>)}</nav>
+    {tab==="summary"&&<><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:10}}>{review.metrics.map(([l,v])=><div key={l} style={{...panel,background:"var(--surface-alt)",padding:14}}><div style={muted}>{l}</div><div style={{fontWeight:600,fontSize:17,marginTop:6}}>{v}</div></div>)}</div><h3>KPI tercatat</h3>{review.kpi.length?review.kpi.map((k,i)=><div key={i} style={{...panel,marginBottom:8}}><strong>{k.name}</strong><div style={muted}>KPI {reviewPct(k.total)} · Cakupan tercatat: {k.coverage??"—"} · Temuan tercatat: {k.temuan??"—"}. KPI mengikuti catatan auditor per periode, tidak disesuaikan ke filter cabang laporan.</div></div>):<p style={muted}>Belum ada data KPI periode ini.</p>}<details><summary style={{cursor:"pointer",marginTop:14}}>Cabang dalam cakupan ({review.scope.length})</summary><p style={muted}>{review.scope.join(", ")}</p></details><p style={muted}>Rata-rata indikator mengikuti laporan existing (cabang baru tidak masuk rata-rata jika dikecualikan di modul sumber). Data kosong tidak membuktikan tidak ada risiko.</p></>}
+    {tab==="patterns"&&<><h3>Temuan dominan</h3><p style={muted}>Jumlah cabang dengan temuan SOP/Inventaris yang tercatat pada audit terpilih. Tidak dijumlahkan sebagai kerugian.</p>{table(review.findings,false)}<h3>Temuan berulang</h3><p style={muted}>{review.previous?`${review.notRepeated} dari ${review.previous} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan.`:"Belum tersedia temuan pembanding sebelumnya yang memadai."} Pengulangan dihitung dari audit yang dapat dibandingkan, bukan bulan kalender berturut-turut.</p>{table(review.patterns,true)}<details style={{marginTop:14}}><summary>Riwayat per cabang</summary>{review.comparisonRows.map(x=><div key={x.branch.id} style={{...panel,marginTop:8}}><strong>{x.branch.name}</strong><div style={muted}>Pembanding: {x.prevPeriod||"Belum ada"} · Berulang: {x.berulang.length} · Tidak ditemukan kembali: {x.diperbaiki.length}</div>{x.berulang.map((f,i)=><div key={i} style={{fontSize:13,marginTop:5}}>{f.text} · {f.streak} audit</div>)}</div>)}</details></>}
+    {tab==="insights"&&<><p style={muted}>Pilih insight untuk slide manajemen. Ringkasan wawancara yang dipilih menggantikan bagian wawancara pada slide analisis cabang; jawaban mentah tidak diekspor. Fakta dan kesimpulan per cabang tetap ada dalam bagian Analisis Toko.</p><div style={{display:"grid",gap:9}}>{selection(review.insights,"Belum ada insight terkonfirmasi yang tersedia.")}</div><h3>Insight tambahan auditor</h3>{draft.custom.map(x=><div key={x.id} style={{...panel,marginBottom:8}}><textarea className="input" style={textArea} rows={3} value={x.body} disabled={generating} placeholder="Insight dan dasar buktinya" onChange={e=>update(d=>({...d,custom:d.custom.map(y=>y.id===x.id?{...y,body:e.target.value}:y)}))}/><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:d.custom.filter(y=>y.id!==x.id)}))}>Hapus</button></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:[...d.custom,{id:newId(),body:""}]}))}>+ Tambah insight</button></>}
+    {tab==="controls"&&<><h3>Evaluasi Pengendalian Internal</h3><p style={muted}>Diambil dari analisis cabang terkonfirmasi terbaru. Pilih hasil yang layak dilaporkan; status belum diuji tetap ditampilkan sebagai belum diuji.</p><div style={{display:"grid",gap:9}}>{selection(review.controls,"Belum ada evaluasi pengendalian lengkap pada analisis terkonfirmasi.")}</div><h3>Best Practice</h3><p style={muted}>Hanya praktik tervalidasi pada lingkup uji yang dipilih otomatis. Indikasi awal boleh ditinjau tetapi tidak dianggap terbukti.</p><div style={{display:"grid",gap:9}}>{selection(review.practices,"Belum ada praktik kerja lengkap pada analisis terkonfirmasi.")}</div></>}
+    {tab==="final"&&<><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><h3>Kesimpulan audit</h3><button className="btn-ghost" disabled={generating} onClick={()=>{if(window.confirm("Kembalikan kesimpulan dan rekomendasi ke draf otomatis?"))update(d=>({...d,conclusion:review.initial.conclusion,actions:review.initial.actions}));}}>Kembalikan draf otomatis</button></div><textarea className="input" style={textArea} rows={9} value={draft.conclusion} disabled={generating} onChange={e=>update(d=>({...d,conclusion:e.target.value}))}/><h3>Rekomendasi audit</h3>{draft.actions.map((x,i)=><div key={x.id} style={{...panel,marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}><strong>Rekomendasi {i+1}</strong><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:d.actions.filter(y=>y.id!==x.id)}))}>Hapus</button></div><div style={{display:"grid",gap:9,marginTop:9}}>{[["title","Judul"],["body","Usulan perbaikan"],["pic","Divisi / PIC usulan"],["target","Target perbaikan (opsional)"]].map(([key,label])=><label key={key} style={muted}>{label}{key==="body"?<textarea className="input" style={textArea} rows={3} value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>:<input className="input" value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>}</label>)}<label style={muted}>Prioritas<select className="input" value={x.priority} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,priority:e.target.value}:y)}))}>{["Belum ditentukan","Tinggi","Sedang","Rendah"].map(v=><option key={v}>{v}</option>)}</select></label></div></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:[...d.actions,{id:newId(),title:"",body:"",pic:"",target:"",priority:"Belum ditentukan"}]}))}>+ Tambah rekomendasi</button><div style={{...panel,marginTop:20,background:"var(--surface-alt)"}}><h3 style={{marginTop:0}}>Ringkasan pilihan laporan</h3><p style={muted}>{review.insights.filter(x=>draft.selected[x.id]).length+draft.custom.length} insight · {review.controls.filter(x=>draft.selected[x.id]).length} evaluasi pengendalian · {review.practices.filter(x=>draft.selected[x.id]).length} praktik kerja · {draft.actions.length} rekomendasi.</p><details><summary style={{cursor:"pointer",fontSize:13,marginBottom:10}}>Pratinjau insight dan pengendalian yang dipilih</summary>{[...review.insights,...review.controls,...review.practices].filter(x=>draft.selected[x.id]).map(x=><div key={x.id} style={{fontSize:13,lineHeight:1.5,margin:"10px 0",whiteSpace:"pre-wrap"}}><strong>{x.branch} · {x.title}</strong>{x.status&&<div style={muted}>{x.status}</div>}<div>{x.body}</div></div>)}{draft.custom.map(x=><div key={x.id} style={{fontSize:13,whiteSpace:"pre-wrap",margin:"10px 0"}}><strong>Insight auditor</strong><div>{x.body}</div></div>)}</details><label style={{display:"flex",gap:10,alignItems:"flex-start",fontSize:13,lineHeight:1.5,marginTop:12}}><input type="checkbox" disabled={generating} checked={draft.confirmed} onChange={e=>setDraft(d=>({...d,confirmed:e.target.checked}))}/>Saya telah meninjau cakupan, insight, kesimpulan, rekomendasi, dan informasi yang boleh dimasukkan ke laporan manajemen.</label><p style={muted}>{monthlyReviewErrors(draft)||"Review siap diekspor."}</p><button className="btn" disabled={generating||!!monthlyReviewErrors(draft)} onClick={onExport}>{generating?(progress||"Memproses…"):"Finalisasi & Export PPT"}</button></div></>}
+    {tab!=="final"&&<div style={{display:"flex",justifyContent:"flex-end",marginTop:18}}><button className="btn" disabled={generating} onClick={()=>setTab(tabs[tabs.findIndex(t=>t[0]===tab)+1][0])}>Lanjutkan review →</button></div>}
+  </div></section>;
+}
+
+
 export default function LaporanBulanan({ profile }) {
+  // Remount on a change of effective account/role; no review draft crosses account boundaries.
+  return <LaporanBulananWorkspace key={`${profile?.id||""}|${profile?.role||""}|${profile?.roleAsli||""}|${!!profile?.liatSebagai}`} profile={profile}/>;
+}
+
+function LaporanBulananWorkspace({ profile }) {
   const [period, setPeriod] = useState(nowPeriode());
   const [generating, setGenerating] = useState(false);
   const [progress, setProgress] = useState("");
@@ -341,6 +475,25 @@ export default function LaporanBulanan({ profile }) {
   const [showPicker, setShowPicker] = useState(false);
   const [allBranches, setAllBranches] = useState([]);
   const [selectedBranchIds, setSelectedBranchIds] = useState(null); // null = semua cabang
+  const [reviewData, setReviewData] = useState(null);
+  const [reviewDraft, setReviewDraft] = useState(null);
+  const runExportRef = useRef(null);
+  function clearReview() { runExportRef.current=null; setReviewData(null); setReviewDraft(null); setDone(false); }
+  function backToSelection() {
+    if(generating)return;
+    if(reviewData&&!window.confirm("Kembali ke pilihan laporan? Perubahan draf review dalam sesi ini akan dilepas."))return;
+    clearReview(); setError(null);
+  }
+  async function exportReviewed() {
+    if(generating||!runExportRef.current||!reviewDraft)return;
+    const invalid=monthlyReviewErrors(reviewDraft);
+    if(invalid){setError(invalid);return;}
+    setGenerating(true);setDone(false);setError(null);
+    try { await runExportRef.current(reviewDraft); setDone(true); }
+    catch(err){setError("Gagal membuat laporan: "+err.message);}
+    finally{setGenerating(false);setProgress("");}
+  }
+
 
   useEffect(() => {
     supabase.from("branches").select("*").order("name").then(({ data }) => setAllBranches(sortBranches(data || [])));
@@ -349,6 +502,8 @@ export default function LaporanBulanan({ profile }) {
   function addMonths(p, d) { return addMonthsToPeriod(p, d); }
 
   function changePeriod(delta) {
+    if(generating)return;
+    clearReview();
     setPeriod((p) => addMonths(p, delta));
     setShowPicker(false);
     setPendingMultiAudit([]);
@@ -358,6 +513,8 @@ export default function LaporanBulanan({ profile }) {
   }
 
   async function generate(choicesOverride) {
+    if(generating)return;
+    clearReview();
     const choices = choicesOverride || multiAuditChoices;
     setGenerating(true);
     setDone(false);
@@ -411,6 +568,9 @@ export default function LaporanBulanan({ profile }) {
         isoOr(supabase.from("audit_generic").select("*").eq("module", "sop").gte("period", addMonths(period, -12)).lt("period", period)),
         isoOr(supabase.from("audit_generic").select("*").eq("module", "inventaris").gte("period", addMonths(period, -12)).lt("period", period)),
       ]);
+      const sourceResults=[brRes,sopCurRes,sopPrevRes,svcCurRes,svcPrevRes,kesCurRes,kesPrevRes,keuCurRes,keuPrevRes,invCurRes,invPrevRes,kpiRes,profRes,keuSettingsRes,kesTrendRes,svcTrendRes,keuTrendRes,sopTrendRes,invTrendRes,beCurRes,sopHistRes,invHistRes];
+      const sourceNames=["Master cabang","SOP periode ini","SOP sebelumnya","Service periode ini","Service sebelumnya","Stok periode ini","Stok sebelumnya","Kas periode ini","Kas sebelumnya","Inventaris periode ini","Inventaris sebelumnya","KPI","Profil auditor","Pengaturan keuangan","Tren stok","Tren service","Tren kas","Tren SOP","Tren inventaris","Berita Acara","Riwayat SOP","Riwayat inventaris"];
+      sourceResults.forEach((r,i)=>{if(r.error)throw new Error(`${sourceNames[i]}: ${r.error.message}`);});
       const keuSettings = keuSettingsRes.data || { terkendali: 70, efisien: 95, monitoring: 105 };
 
       const allBr = sortBranches(brRes.data || []);
@@ -569,10 +729,11 @@ export default function LaporanBulanan({ profile }) {
       MODULE_DEFS.forEach((m) => {
         const grouped = groupedCur[m.key];
         Object.keys(grouped).forEach((branchId) => {
+          if (!branches.some(b=>String(b.id)===String(branchId))) return;
           const entries = grouped[branchId];
           if (entries.length <= 1) return;
           const key = `${branchId}|${m.key}`;
-          if (choices[key]) return;
+          if (choices[key] && entries.some(e=>String(e.id)===String(choices[key]))) return;
           const branch = branches.find((b) => String(b.id) === String(branchId));
           needsChoice.push({
             branchId, branchName: branch?.name || branchId, moduleKey: m.key, moduleLabel: m.label,
@@ -721,6 +882,57 @@ export default function LaporanBulanan({ profile }) {
         };
       });
 
+      // ── Ringkasan company-wide ──
+      const auditedRows = rows.filter((r) => r.sopScore !== null && !r.sopCur?.data?.cabang_baru);
+      const kondisiSangatBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Sangat Baik").length;
+      const kondisiBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Baik").length;
+      const kondisiPerhatian = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Cukup").length;
+      const kondisiBerisiko = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Perlu Perbaikan").length;
+
+      const catFailCount = {};
+      auditedRows.forEach((r) => {
+        const cats = r.sopCur?.data?.cats || {};
+        Object.keys(cats).forEach((catId) => {
+          const bd = cats[catId];
+          const fail = (bd.total || 0) - (bd.score || 0);
+          catFailCount[catId] = (catFailCount[catId] || 0) + fail;
+        });
+      });
+      const catLabelMap = {};
+      CATS.forEach((c) => { catLabelMap[c.id] = c.label; });
+      const top5Domain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
+        .map(([id]) => catLabelMap[id] || id);
+
+      const itemFailCount = {};
+      auditedRows.filter((r) => !r.sopCur?.data?.cabang_baru).forEach((r) => {
+        listFailedItems(r.sopCur?.data).forEach(({ text }) => {
+          itemFailCount[text] = (itemFailCount[text] || 0) + 1;
+        });
+      });
+      const top5Temuan = Object.entries(itemFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
+        .map(([text, n]) => ({ text, count: n }));
+
+      const avgSvc = (list) => { const v = list.filter((x) => x !== null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+      const svcNow = avgSvc(rows.filter((r) => !r.svcCurDetail?.cabangBaru).map((r) => r.svcRatio));
+      const svcPrevAvg = avgSvc(rows.filter((r) => !r.svcPrevDetail?.cabangBaru).map((r) => r.svcRatioPrev));
+      const kesNow = avgSvc(rows.filter((r) => !r.kesCurDetail?.cabangBaru).map((r) => r.kesPct));
+      const kesPrevAvg = avgSvc(rows.filter((r) => !r.kesPrevDetail?.cabangBaru).map((r) => r.kesPctPrev));
+
+      const negBalanceNow = rows.filter((r) => r.sisa !== null && r.sisa < 0).length;
+      const totalKasKeluar = rows.reduce((s, r) => s + r.pengeluaran, 0);
+      const keuNowAvg = avgSvc(rows.filter((r) => !r.keuCurDetail?.cabangBaru).map((r) => r.keuCurDetail?.hasData && !r.keuCurDetail?.tidakVisit ? r.keuCurDetail.posisi : null));
+      const keuPrevAvg = avgSvc(rows.filter((r) => !r.keuPrevDetail?.cabangBaru).map((r) => r.keuPrevDetail?.hasData && !r.keuPrevDetail?.tidakVisit ? r.keuPrevDetail.posisi : null));
+
+      const kepatuhanRows = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru);
+      const kepatuhanAvg = kepatuhanRows.length ? kepatuhanRows.reduce((s, r) => s + r.kepatuhan, 0) / kepatuhanRows.length : null;
+
+      const totalTemuanKepatuhan = rows.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + Math.round((1 - r.kepatuhan) * BASELINE), 0);
+
+      const rankedSOP = [...auditedRows].filter((r) => !r.sopCur?.data?.cabang_baru).sort((a, b) => b.sopScore - a.sopScore);
+
+      const review = buildMonthlyReview({period, branches, allBr, rows, analisisByBranch, sopHist:sopHistRes.data, invHist:invHistRes.data, baRows:beCurRes.data, kpiRows:kpiRes.data, profiles:profRes.data, kepatuhanAvg, kesNow});
+      // Export retains the prepared data and the audit choices; it never re-queries during finalization.
+      runExportRef.current = async (reviewed) => {
       // Pre-convert gambar temuan ke data URL JPEG yang aman agar tidak merusak XML PPTX
       setProgress("Menyiapkan gambar temuan\u2026");
       const dataUrlCache = new Map();
@@ -752,54 +964,6 @@ export default function LaporanBulanan({ profile }) {
             .filter(Boolean),
         })),
       }));
-
-      // ── Ringkasan company-wide ──
-      const auditedRows = rowsWithSafeMedia.filter((r) => r.sopScore !== null && !r.sopCur?.data?.cabang_baru);
-      const kondisiSangatBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Sangat Baik").length;
-      const kondisiBaik = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Baik").length;
-      const kondisiPerhatian = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Cukup").length;
-      const kondisiBerisiko = auditedRows.filter((r) => kondisiSOP(r.sopScore).lbl === "Perlu Perbaikan").length;
-
-      const catFailCount = {};
-      auditedRows.forEach((r) => {
-        const cats = r.sopCur?.data?.cats || {};
-        Object.keys(cats).forEach((catId) => {
-          const bd = cats[catId];
-          const fail = (bd.total || 0) - (bd.score || 0);
-          catFailCount[catId] = (catFailCount[catId] || 0) + fail;
-        });
-      });
-      const catLabelMap = {};
-      CATS.forEach((c) => { catLabelMap[c.id] = c.label; });
-      const top5Domain = Object.entries(catFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
-        .map(([id]) => catLabelMap[id] || id);
-
-      const itemFailCount = {};
-      auditedRows.filter((r) => !r.sopCur?.data?.cabang_baru).forEach((r) => {
-        listFailedItems(r.sopCur?.data).forEach(({ text }) => {
-          itemFailCount[text] = (itemFailCount[text] || 0) + 1;
-        });
-      });
-      const top5Temuan = Object.entries(itemFailCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
-        .map(([text, n]) => ({ text, count: n }));
-
-      const avgSvc = (list) => { const v = list.filter((x) => x !== null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
-      const svcNow = avgSvc(rowsWithSafeMedia.filter((r) => !r.svcCurDetail?.cabangBaru).map((r) => r.svcRatio));
-      const svcPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.svcPrevDetail?.cabangBaru).map((r) => r.svcRatioPrev));
-      const kesNow = avgSvc(rowsWithSafeMedia.filter((r) => !r.kesCurDetail?.cabangBaru).map((r) => r.kesPct));
-      const kesPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.kesPrevDetail?.cabangBaru).map((r) => r.kesPctPrev));
-
-      const negBalanceNow = rowsWithSafeMedia.filter((r) => r.sisa !== null && r.sisa < 0).length;
-      const totalKasKeluar = rowsWithSafeMedia.reduce((s, r) => s + r.pengeluaran, 0);
-      const keuNowAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.keuCurDetail?.cabangBaru).map((r) => r.keuCurDetail?.hasData && !r.keuCurDetail?.tidakVisit ? r.keuCurDetail.posisi : null));
-      const keuPrevAvg = avgSvc(rowsWithSafeMedia.filter((r) => !r.keuPrevDetail?.cabangBaru).map((r) => r.keuPrevDetail?.hasData && !r.keuPrevDetail?.tidakVisit ? r.keuPrevDetail.posisi : null));
-
-      const kepatuhanRows = rowsWithSafeMedia.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru);
-      const kepatuhanAvg = kepatuhanRows.length ? kepatuhanRows.reduce((s, r) => s + r.kepatuhan, 0) / kepatuhanRows.length : null;
-
-      const totalTemuanKepatuhan = rowsWithSafeMedia.filter((r) => r.kepatuhan !== null && !r.kepCurDetail?.cabangBaru).reduce((s, r) => s + Math.round((1 - r.kepatuhan) * BASELINE), 0);
-
-      const rankedSOP = [...auditedRows].filter((r) => !r.sopCur?.data?.cabang_baru).sort((a, b) => b.sopScore - a.sopScore);
 
       setProgress("Menyusun slide\u2026");
 
@@ -2171,22 +2335,17 @@ export default function LaporanBulanan({ profile }) {
           const chosen = d.versiWorkspace >= 3 ? facts.filter(f => f.ppt) : facts.filter(f => f.menonjol);
           const actions = [d.rencana, ...(d.rencanaTambahan || [])].map(r => [r.dipilih, r.pendamping && `PIC: ${r.pendamping}`, r.durasi && `Target evaluasi: ${r.durasi} minggu`, r.ukuran && `Indikator: ${r.ukuran}`].filter(Boolean).join(" · ")).filter(Boolean);
           const narrative = clean(d.kesimpulan || d.pptRingkas);
-          const interviews = d.insightWawancara.filter(x => x.laporan && clean(x.ringkasan));
           const labels = Object.fromEntries(STATUS_HIPOTESIS);
           const hypotheses = d.hipotesis.filter(h => clean(h.teks));
           const initial = d.fakta.filter(f => f.kepastian === "dugaan" && clean(f.isi) && (d.versiWorkspace >= 3 ? f.ppt : f.menonjol));
           const unique = values => [...new Set(values.map(clean).filter(Boolean))].join(" · ");
-          const interviewSummary = clean(d.ringkasanWawancaraPpt);
           return {...v, d, fields: [
             ["FAKTA AUDIT", unique(chosen.map(f=>f.isi)), GREEN],
             ["POLA TEMUAN", d.pola, PURPLE],
             ["DUGAAN AWAL", unique([...initial.map(f=>f.isi), ...hypotheses.map(h=>h.teks)]), AMBER],
-            ["HASIL WAWANCARA", interviewSummary, PURPLE],
-            ["INSIGHT WAWANCARA", interviews.map(x => `${clean(x.ringkasan)} (${x.validasi || "Disampaikan narasumber"})`).join(" · "), PURPLE],
             ["HASIL UJI DUGAAN", hypotheses.map(h=>`${clean(h.teks)} — ${labels[h.status || "belum"] || h.status || "Belum diuji"}${clean(h.bukti) ? `; bukti: ${clean(h.bukti)}` : ""}`).join(" · "), AMBER],
             ["KESIMPULAN AUDITOR", narrative, PURPLE],
-            ["DAMPAK YANG DISAMPAIKAN", interviews.map(x=>clean(x.dampak)).filter(Boolean).join(" · "), AMBER],
-            ["REKOMENDASI PRIORITAS", [...new Set([...actions, ...interviews.map(x=>[x.rekomendasi,x.divisi && `Divisi: ${x.divisi}`,x.pic && `PIC usulan: ${x.pic}`,x.target && `Target: ${x.target}`].filter(Boolean).join(" · ")).filter(Boolean)])].join(" · "), PURPLE],
+            ["REKOMENDASI PRIORITAS", [...new Set(actions)].join(" · "), PURPLE],
             ["ESKALASI MANAJEMEN", d.eskalasi ? d.diminta : "", AMBER],
             ["KETERBATASAN ANALISIS", (d.belumDiketahui || []).join(" · "), GREY]
           ].filter(([,value]) => clean(value))};
@@ -2232,43 +2391,55 @@ export default function LaporanBulanan({ profile }) {
         });
       }
 
-      // V3.4 — Kesimpulan berbasis data, bukan klasifikasi risiko dari skor SOP.
+      // Monthly review uses the exact approved draft; no regeneration of conclusion or recommendations.
       {
-        const comparisons = rowsWithSafeMedia.filter(r=>auditValid(r.sopCur)||auditValid(r.invCur)).map(r=>({branch:r.branch,...analisisBerulang(temuanMapOf(r.sopCur,r.invCur),riwayatCabang(r.branch.id,sopHistRes.data,invHistRes.data))}));
-        const prev = comparisons.reduce((n,r)=>n+r.prevCount,0);
-        const improved = comparisons.reduce((n,r)=>n+r.diperbaiki.length,0);
-        const repeats = comparisons.flatMap(r=>r.berulang.map(f=>({...f,branch:r.branch.name})));
-        const groups = new Map();
-        repeats.forEach(f=>{const k=normTemuan(f.text);if(!groups.has(k))groups.set(k,{text:f.text,branches:new Set(),streak:0});const g=groups.get(k);g.branches.add(f.branch);g.streak=Math.max(g.streak,f.streak);});
-        const patterns=[...groups.values()].sort((a,b)=>b.branches.size-a.branches.size||b.streak-a.streak);
-        const cash=rowsWithSafeMedia.filter(r=>r.sisa!==null&&r.sisa<0);
-        const stock=rowsWithSafeMedia.filter(r=>r.kesPct!==null&&r.kesPct<0.7);
-        const service=rowsWithSafeMedia.filter(r=>{const d=r.svcCurDetail;return d?.hasData&&!d.tidakVisit&&!d.cabangBaru&&(d.isLegacy?(d.ratio!=null&&serviceStatusInfo(d.ratio).lbl==="Perlu Perhatian"):((d.ratioLaptop!=null&&laptopStatusInfo(d.ratioLaptop).lbl==="Perlu Perhatian")||(d.ratioAksesoris!=null&&serviceStatusInfo(d.ratioAksesoris).lbl==="Perlu Perhatian")));});
-        const damaged=rowsWithSafeMedia.filter(r=>auditValid(r.invCur)&&Object.values(r.invCur.data?.categories||{}).some(x=>x?.status==="Rusak"));
-        const pct=v=>v==null?"N/A":`${Math.round(v*100)}%`;
-        const rect=(s,x,y,w,h,fill)=>s.addShape(pptx.ShapeType.rect,{x,y,w,h,fill:{color:fill},line:{color:fill}});
-        const text=(s,t,x,y,w,h,size,color=PURPLE,bold=false)=>s.addText(t,{x,y,w,h,fontSize:size,color,bold,margin:0,valign:"mid",fontFace:"Arial"});
-        const base=(title,sub)=>{const s=newSlide();addGradientHeader(s,1.15);text(s,title,0.45,0.12,10.5,0.48,24,WHITE,true);text(s,sub,0.45,0.68,10.5,0.3,12,GOLD);addLogo(s,11.3,0.25);return s;};
-        const s=base("KESIMPULAN AUDIT KESELURUHAN",periodeLabel(period)+" | Ringkasan berdasarkan data tersedia");
-        const metrics=[[String(auditedRows.length),"Cabang dengan SOP"],[pct(kepatuhanAvg),"Kepatuhan gabungan"],[pct(kesNow),"Kesehatan stok"],[prev?pct(improved/prev):"N/A","Temuan tidak berulang"]];
-        metrics.forEach(([v,l],i)=>{const x=.45+i*3.13;rect(s,x,1.48,2.98,1.12,"F0EDF8");text(s,v,x+.16,1.57,2.65,.52,28,PURPLE,true);text(s,l,x+.16,2.12,2.65,.28,12);});
-        const lines=[
-          `${kondisiSangatBaik+kondisiBaik} dari ${auditedRows.length} cabang dengan data SOP berkategori Baik atau Sangat Baik.`,
-          prev?`${improved} dari ${prev} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan; ${repeats.length} temuan berulang.`:"Belum tersedia pembanding temuan yang memadai.",
-          patterns.length?`Pola berulang terluas: ${patterns[0].text} (${patterns[0].branches.size} cabang; hingga ${patterns[0].streak} audit).`:"Tidak ada pengulangan yang teridentifikasi pada data pembanding.",
-          `${cash.length} cabang dengan saldo kas negatif; ${stock.length} cabang dengan kesehatan stok di bawah 70%; ${service.length} cabang dengan indikator service perlu perhatian.`,
-          `${damaged.length} cabang memiliki inventaris berstatus rusak. Skor kepatuhan bukan penetapan tingkat risiko.`
-        ];
-        lines.forEach((t,i)=>{const y=2.85+i*.79;rect(s,.45,y,.06,.66,i<2?GREEN:AMBER);text(s,t,.68,y,12.05,.66,14,"333333");});
-        const actions=[];
-        if(cash.length)actions.push(["Kas kecil",`Rekonsiliasi saldo negatif pada ${cash.length} cabang; periksa bukti transaksi dan saldo fisik.`,"Usulan: Finance / Leader"]);
-        if(patterns.length)actions.push(["Temuan berulang",`Evaluasi kontrol terkait ${patterns[0].text}; verifikasi hasil pada audit berikutnya.`,"Usulan: Operasional / Leader"]);
-        if(stock.length)actions.push(["Persediaan",`Telusuri penyebab indikator kesehatan stok rendah pada ${stock.length} cabang.`,"Usulan: Operasional"]);
-        if(service.length)actions.push(["Service",`Evaluasi indikator service yang perlu perhatian pada ${service.length} cabang.`,"Usulan: Tim Service"]);
-        if(damaged.length)actions.push(["Inventaris",`Periksa kerusakan pada ${damaged.length} cabang dan prioritaskan fasilitas yang memengaruhi keamanan atau operasional.`,"Usulan: Maintenance"]);
-        if(totalTemuanKepatuhan>0)actions.push(["Kepatuhan",`Tindak lanjuti temuan kepatuhan yang tercatat dan verifikasi bukti perbaikan.`,"Usulan: Leader / Auditor"]);
-        if(!actions.length)actions.push(["Verifikasi", "Lanjutkan monitoring rutin dan lengkapi data yang belum tersedia sebelum menyimpulkan kondisi risiko.","Usulan: Auditor"]);
-        for(let i=0;i<actions.length;i+=4){const a=base("REKOMENDASI AUDIT",periodeLabel(period)+" | Usulan tindak lanjut berdasarkan hasil pemeriksaan");actions.slice(i,i+4).forEach(([label,body,pic],j)=>{const y=1.5+j*1.32;rect(a,.45,y,12.43,1.18,"F5F3F9");rect(a,.45,y,.07,1.18,GOLD);text(a,label,.68,y+.08,2.2,.43,15,PURPLE,true);text(a,body,2.95,y+.08,9.65,.63,14,"333333");text(a,pic,2.95,y+.76,9.65,.28,11,GREY);});}
+        const ctx=document.createElement("canvas").getContext("2d");
+        const font=15, lineH=.30, left=.80, width=11.75, bottom=6.83;
+        ctx.font=`${font*96/72}px Arial`;
+        const limit=width*96*.87;
+        function wrapReview(value){
+          const out=[];
+          String(value??"").split(/\r?\n/).forEach(para=>{
+            let line="";
+            for(const word of para.trim().split(/\s+/).filter(Boolean)){
+              if(line&&ctx.measureText(line+" "+word).width<=limit){line+=" "+word;continue;}
+              if(line){out.push(line);line="";}
+              for(const ch of Array.from(word)){
+                if(line&&ctx.measureText(line+ch).width>limit){out.push(line);line="";}
+                line+=ch;
+              }
+            }
+            if(line)out.push(line);else if(!para.trim())out.push("");
+          });
+          return out;
+        }
+        function section(title,blocks){
+          if(!blocks.length)return;
+          let slide=null,y=1.47,page=0;
+          function next(){slide=newSlide();page++;y=1.47;addGradientHeader(slide,1.15);slide.addText(title,{x:.45,y:.13,w:10.5,h:.47,fontSize:24,fontFace:"Arial",color:WHITE,bold:true,margin:0});slide.addText(`${periodeLabel(period)} | ${page>1?"Lanjutan "+page:"Hasil review auditor"}`,{x:.45,y:.69,w:10.4,h:.26,fontSize:12,color:GOLD,margin:0});addLogo(slide,11.3,.25);}
+          for(const b of blocks){
+            // Title, qualifiers, and body all wrap; a very long entry continues on another slide.
+            const lines=wrapReview([b.title,b.status,b.body].filter(Boolean).join("\n"));
+            let pos=0;
+            while(pos<lines.length){
+              if(!slide||Math.floor((bottom-y-.18)/lineH)<1)next();
+              let count=Math.min(lines.length-pos,Math.floor((bottom-y-.18)/lineH));
+              if(count<1){next();continue;}
+              const h=count*lineH+.16;
+              slide.addShape(pptx.ShapeType.rect,{x:.48,y:y-.03,w:12.36,h,fill:{color:"F5F3F9"},line:{color:"F5F3F9"}});
+              slide.addShape(pptx.ShapeType.rect,{x:.48,y:y-.03,w:.06,h,fill:{color:GOLD},line:{color:GOLD}});
+              lines.slice(pos,pos+count).forEach((line,i)=>{if(line)slide.addText(line,{x:left,y:y+i*lineH,w:width,h:lineH,fontSize:font,fontFace:"Arial",bold:pos+i===0&&!!b.title,color:pos+i===0&&b.title?PURPLE:"333333",margin:0,valign:"mid",wrap:false});});
+              pos+=count;y+=h+.15;
+              if(pos<lines.length)next();
+            }
+          }
+        }
+        const chosen=items=>items.filter(x=>reviewed.selected[x.id]).map(x=>({title:`${x.branch} — ${x.title}`,status:x.status,body:x.body}));
+        section("KEY AUDIT INSIGHTS",[...chosen(review.insights),...reviewed.custom.map(x=>({title:"Insight auditor",body:x.body}))]);
+        section("EVALUASI PENGENDALIAN INTERNAL",chosen(review.controls));
+        section("BEST PRACTICE / PRAKTIK KERJA POSITIF",chosen(review.practices));
+        section("KESIMPULAN AUDIT KESELURUHAN",[{body:reviewed.conclusion}]);
+        section("REKOMENDASI AUDIT",reviewed.actions.map(x=>({title:x.title,body:[x.body,x.priority!=="Belum ditentukan"&&`Prioritas: ${x.priority}`,reviewText(x.pic)&&`Divisi / PIC usulan: ${x.pic}`,reviewText(x.target)&&`Target usulan: ${x.target}`].filter(Boolean).join("\n")})));
       }
 
       // ── Terima kasih ──
@@ -2327,9 +2498,11 @@ export default function LaporanBulanan({ profile }) {
 
       setProgress("Menyimpan file\u2026");
       await saveStablePptx(pptx, `Laporan Audit ${periodeLabel(period)}.pptx`);
-      setDone(true);
+      }; // end deferred export
+      setReviewDraft(review.initial);
+      setReviewData(review);
     } catch (err) {
-      setError("Gagal membuat laporan: " + err.message);
+      setError("Gagal menyiapkan review: " + err.message);
     } finally {
       setGenerating(false);
       setProgress("");
@@ -2340,16 +2513,20 @@ export default function LaporanBulanan({ profile }) {
     <div style={{ flex: 1 }}>
       <div style={{ background: "var(--surface)", padding: "18px 28px", borderBottom: "1px solid var(--border)" }}>
         <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Laporan Bulanan</div>
-        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Generate presentasi PPT gabungan semua modul, otomatis dari data audit</div>
+        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Review hasil audit, konfirmasi kesimpulan, dan export laporan PPT</div>
       </div>
 
-      <div style={{ padding: 24, maxWidth: 560 }}>
+      <div style={{ padding: 24, maxWidth: reviewData ? 1440 : 560 }}>
+        {reviewData && error && <div role="alert" style={{ background:"var(--danger-bg)",color:"var(--danger-text)",padding:12,borderRadius:8 }}>{error}</div>}
+        {reviewData && done && <div role="status" style={{background:"var(--success-bg)",color:"var(--success-text)",padding:12,borderRadius:8}}>Laporan berhasil dibuat & didownload.</div>}
+        {reviewData && generating && <div role="status" style={{color:"var(--text-secondary)"}}>{progress||"Memproses…"}</div>}
+        {!reviewData && (
         <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 24 }}>
           <label style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)", marginBottom: 6 }}>Periode Laporan</label>
           <div style={{ display: "flex", alignItems: "center", gap: 6, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: "4px 6px", width: "fit-content", marginBottom: 20 }}>
-            <button className="btn-ghost" onClick={() => changePeriod(-1)} style={{ padding: "6px 10px" }}>{"<"}</button>
+            <button className="btn-ghost" disabled={generating} onClick={() => changePeriod(-1)} style={{ padding: "6px 10px" }}>{"<"}</button>
             <div className="mono" style={{ fontWeight: 600, minWidth: 150, textAlign: "center", fontSize: 14 }}>{periodeLabel(period)}</div>
-            <button className="btn-ghost" onClick={() => changePeriod(1)} style={{ padding: "6px 10px" }}>{">"}</button>
+            <button className="btn-ghost" disabled={generating} onClick={() => changePeriod(1)} style={{ padding: "6px 10px" }}>{">"}</button>
           </div>
 
           <label style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)", marginBottom: 6 }}>Cabang</label>
@@ -2358,6 +2535,8 @@ export default function LaporanBulanan({ profile }) {
               branches={allBranches}
               selectedIds={selectedBranchIds}
               onChange={(ids) => {
+                if(generating)return;
+                clearReview();
                 setSelectedBranchIds(ids);
                 setShowPicker(false);
                 setPendingMultiAudit([]);
@@ -2411,22 +2590,23 @@ export default function LaporanBulanan({ profile }) {
                     generate(filled);
                   }}
                 >
-                  Lanjutkan Export
+                  Lanjutkan Review
                 </button>
               </div>
             </div>
           ) : (
             <>
               <button className="btn" disabled={generating} onClick={() => generate()} style={{ width: "100%" }}>
-                {generating ? (progress || "Memproses\u2026") : "Generate Laporan PPT"}
+                {generating ? (progress || "Memproses\u2026") : "Review Laporan Bulanan"}
               </button>
               <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 10 }}>
-                Proses ini bisa makan waktu beberapa detik sampai 1-2 menit tergantung jumlah cabang & foto temuan. Jangan tutup halaman selagi proses berjalan. Kalau ada cabang dengan lebih dari 1 audit bulan ini, kamu akan diminta memilih dulu sebelum laporan dibuat.
+                Pilih periode dan cabang. Jika tersedia beberapa audit, pilih audit yang digunakan. Hasilnya dapat ditinjau sebelum PPT dibuat.
               </div>
             </>
           )}
-        </div>
+        </div>)}
       </div>
+      {reviewData&&reviewDraft&&<MonthlyAuditReview review={reviewData} draft={reviewDraft} setDraft={setReviewDraft} onExport={exportReviewed} onBack={backToSelection} generating={generating} progress={progress}/>}
     </div>
   );
 }
