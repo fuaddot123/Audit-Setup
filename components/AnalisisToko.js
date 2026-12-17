@@ -73,7 +73,7 @@ export const PERTANYAAN_PEMANTIK = [
 ];
 
 export const PEMBUKA =
-  "Aku ingin memahami bagaimana pekerjaan sehari-hari di toko ini berjalan, apa yang sudah baik, dan apa yang bisa kita pelajari atau tingkatkan.";
+  "Saya ingin berdiskusi sebentar mengenai kegiatan sehari-hari di toko, apa yang sudah berjalan baik, dan apa yang bisa kita tingkatkan bersama.";
 
 export const PERTANYAAN = {
   leader: [
@@ -122,13 +122,13 @@ const PERTANYAAN_UNIVERSAL_LAMA = [
 ];
 
 // ID baru untuk redaksi baru: tidak mengubah arti jawaban yang sudah tersimpan.
-export const PERTANYAAN_UNIVERSAL = [
+const PERTANYAAN_UMUM_SEBELUMNYA = [
   { id: "Q1", inti: true, teks: "Bagaimana kondisi dan aktivitas toko belakangan ini menurutmu?" },
   { id: "Q2", inti: true, teks: "Apa yang sudah berjalan baik dan apakah ada kendala dalam pekerjaan sehari-hari?" },
   { id: "Q3", inti: true, teks: "Apa yang menurutmu perlu dipertahankan atau ditingkatkan dari cara kerja toko saat ini?" },
 ];
 
-export const PERTANYAAN_PERAN = {
+const PERTANYAAN_PERAN_SEBELUMNYA = {
   leader: [
     { id: "PL1", inti: false, khusus: true, teks: "Bagaimana kamu memastikan kegiatan operasional toko berjalan sesuai harapan?" },
     { id: "PL2", inti: false, khusus: true, teks: "Bagaimana kamu mengatur pembagian tugas dan koordinasi tim?" },
@@ -141,13 +141,42 @@ export const PERTANYAAN_PERAN = {
   ],
 };
 
-export const PERTANYAAN_LANJUTAN = [
-  "Boleh ceritakan contoh konkretnya?",
-  "Kapan atau dalam situasi apa hal itu terjadi?",
-  "Bagaimana prosesnya saat itu?",
-  "Apa hasilnya?",
-  "Apa yang membantu atau bisa ditingkatkan, jika ada?",
+export const PERTANYAAN_UNIVERSAL = [
+  { id: "NQ1", inti: true, teks: "Bagaimana kondisi toko belakangan ini?" },
+  { id: "NQ2", inti: true, teks: "Selama bekerja di sini, apa saja yang sudah berjalan dengan baik? Apakah ada kendala yang dihadapi?" },
+  { id: "NQ3", inti: true, teks: "Menurutmu, apa yang perlu dipertahankan atau ditingkatkan dari cara kerja di toko ini?" },
 ];
+export const PERTANYAAN_PERAN = {
+  leader: [
+    { id: "NL1", khusus: true, teks: "Bagaimana biasanya kegiatan operasional toko dipantau sehari-hari?" },
+    { id: "NL2", khusus: true, teks: "Bagaimana pembagian tugas dan kerja sama tim selama ini?" },
+    { id: "NL3", khusus: true, teks: "Dukungan apa yang sekiranya dapat membantu kegiatan operasional toko?" },
+  ],
+  sales: [
+    { id: "NS1", khusus: true, teks: "Boleh ceritakan bagaimana aktivitas pekerjaan sehari-hari di toko?" },
+    { id: "NS2", khusus: true, teks: "Bagaimana komunikasi dan kerja sama dengan Leader dan rekan kerja selama ini?" },
+    { id: "NS3", khusus: true, teks: "Apa saja yang membantu pekerjaan sehari-hari agar berjalan lebih baik?" },
+  ],
+  pelanggan: [
+    { id: "CP4", khusus: true, teks: "Apakah informasi yang diberikan membantu Bapak/Ibu menentukan pilihan?" },
+    { id: "CP5", khusus: true, teks: "Apa yang menjadi pertimbangan Bapak/Ibu memilih toko ini?" },
+    { id: "CP6", khusus: true, teks: "Jika pernah berkunjung sebelumnya, bagaimana pengalaman kali ini dibandingkan kunjungan sebelumnya?" },
+  ],
+};
+export const PERTANYAAN_PELANGGAN = [
+  { id: "CP1", inti: true, teks: "Bagaimana pengalaman Bapak/Ibu selama berkunjung ke toko ini?" },
+  { id: "CP2", inti: true, teks: "Bagaimana pelayanan dan informasi produk yang Bapak/Ibu terima?" },
+  { id: "CP3", inti: true, teks: "Apakah ada hal yang berkesan atau menurut Bapak/Ibu bisa ditingkatkan?" },
+];
+export const PERTANYAAN_LANJUTAN = [
+  "Boleh ceritakan lebih lanjut?",
+  "Biasanya seperti apa prosesnya?",
+  "Apakah ada contoh kejadiannya?",
+  "Selama ini bagaimana cara mengatasinya?",
+  "Menurutmu, apa yang bisa membantu?",
+  "Apakah ada hal lain yang ingin disampaikan?",
+];
+const PEMBUKA_PELANGGAN = "Kami ingin memahami pengalaman Bapak/Ibu saat berkunjung. Jika berkenan, boleh berbagi pengalaman sebentar? Tidak perlu menyebutkan nama.";
 
 export const DIAMATI = [
   "Alur barang masuk & pencocokan SN fisik vs surat jalan sebelum masuk rak",
@@ -213,7 +242,7 @@ export const LANGKAH = [
   {
     id: "wawancara",
     label: "2. Pendalaman & Uji Bukti",
-    ringkas: "Wawancara berkode 10–15 menit, rumuskan dugaan penyebab, dan uji dengan bukti pendukung maupun penggugur.",
+    ringkas: "Wawancara berkode sesuai kebutuhan, rumuskan dugaan penyebab, dan uji dengan bukti pendukung maupun penggugur.",
   },
   {
     id: "insight",
@@ -250,7 +279,7 @@ export const EMPAT_LAPIS = [
 export const STANDAR = [
   "Pisahkan Fakta (ada bukti/data terverifikasi) dan Dugaan (kesimpulan sementara auditor).",
   "Gunakan bukti yang memadai untuk setiap kesimpulan; triangulasi jika diperlukan.",
-  "Wawancara dicatat dengan kode (Leader, Sales A, Sales B), bukan nama asli.",
+  "Wawancara dicatat dengan kode (Leader, Sales A, Pelanggan A), bukan nama asli.",
   "Setiap hipotesis mencantumkan indikator jika benar dan jika salah untuk mencegah bias konfirmasi.",
   "Ukuran keberhasilan rencana uji ditetapkan sebelum penerapan dimulai.",
   "Cantumkan batas bukti (jumlah kunjungan dan siapa yang belum sempat diwawancarai).",
@@ -403,7 +432,7 @@ export function normalizeAnalisis(raw) {
 export function kodeBerikut(wawancara, peran) {
   const sama = (wawancara || []).filter((w) => w.peran === peran).length;
   if (peran === "leader") return sama === 0 ? "Leader" : `Leader ${sama + 1}`;
-  return `Sales ${String.fromCharCode(65 + (sama % 26))}${sama >= 26 ? Math.floor(sama / 26) + 1 : ""}`;
+  return `${peran === "pelanggan" ? "Pelanggan" : "Sales"} ${String.fromCharCode(65 + (sama % 26))}${sama >= 26 ? Math.floor(sama / 26) + 1 : ""}`;
 }
 
 export function hitungTema(wawancara) {
@@ -438,7 +467,8 @@ export function hitungSumberIndependen(data) {
 
 export function bankPertanyaan(jenis, peran, versi) {
   const khusus = PERTANYAAN_PERAN[peran] || [];
-  return versi === "inti" ? [...PERTANYAAN_UNIVERSAL] : [...PERTANYAAN_UNIVERSAL, ...khusus];
+  const umum = peran === "pelanggan" ? PERTANYAAN_PELANGGAN : PERTANYAAN_UNIVERSAL;
+  return versi === "inti" ? [...umum] : [...umum, ...khusus];
 }
 
 export function pertanyaanWawancara(jenis, w, versi) {
@@ -449,7 +479,7 @@ export function pertanyaanWawancara(jenis, w, versi) {
   // Pertanyaan khusus yang telah dijawab juga tidak hilang saat kembali ke Ringkas.
   const aktifIds = new Set(aktif.map(q => q.id));
   const riwayat = [...PERTANYAAN.leader, ...PERTANYAAN.sales, ...PERTANYAAN.acuan,
-    ...PERTANYAAN_UNIVERSAL_LAMA, ...PERTANYAAN_PERAN.leader, ...PERTANYAAN_PERAN.sales]
+    ...PERTANYAAN_UNIVERSAL_LAMA, ...PERTANYAAN_UMUM_SEBELUMNYA, ...PERTANYAAN_PERAN_SEBELUMNYA.leader, ...PERTANYAAN_PERAN_SEBELUMNYA.sales]
     .filter(q => !aktifIds.has(q.id) && adaIsi(q.id)).map(q => ({ ...q, riwayat: true }));
   return [...daftar, ...(w.pertanyaanTambahan || []), ...riwayat];
 }
@@ -564,10 +594,11 @@ export function buatRingkasan({ data, namaCabang, periode, namaAcuan }) {
 
   const lead = orang.filter((w) => w.peran === "leader").length;
   const sales = orang.filter((w) => w.peran === "sales").length;
+  const pelanggan = orang.filter((w) => w.peran === "pelanggan").length;
   const sumberAktif = hitungSumberIndependen(d);
   L.push(
     "",
-    `BATAS BUKTI: 1 kunjungan; ${sumberAktif.length} jenis sumber (${sumberAktif.join(", ") || "belum ada"}); diwawancarai ${lead} leader dan ${sales} sales.${d.dikonfirmasi ? "" : " Belum dikonfirmasi auditor."}`
+    `BATAS BUKTI: 1 kunjungan; ${sumberAktif.length} jenis sumber (${sumberAktif.join(", ") || "belum ada"}); diwawancarai ${lead} leader, ${sales} sales${pelanggan ? ` dan ${pelanggan} pelanggan (kualitatif, tidak mewakili seluruh pelanggan)` : ""}.${d.dikonfirmasi ? "" : " Belum dikonfirmasi auditor."}`
   );
   return L.join("\n");
 }
@@ -1038,7 +1069,7 @@ export default function AnalisisToko({ profile }) {
   const panelWawancara = (
     <>
       <div style={kartu}>
-        <div style={judulKartu}>Wawancara Terstruktur (10–15 Menit)</div>
+        <div style={judulKartu}>Panduan Wawancara</div>
         <div style={{ fontSize: 13, fontStyle: "italic" }}>"{PEMBUKA}"</div>
         <div style={{ ...kecil, marginTop: 6 }}>Gunakan pertanyaan lanjutan hanya jika relevan: {PERTANYAAN_LANJUTAN.join(" · ")}</div>
         <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -1047,12 +1078,13 @@ export default function AnalisisToko({ profile }) {
           <button className={versi === "lengkap" ? "btn" : "btn-ghost"} style={{ fontSize: 12 }} onClick={() => { setMode("mendalam"); setVersi("lengkap"); }}>Pendalaman</button>
         </div>
         {canEdit && (
-          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
             <button className="btn-ghost" onClick={() => ubah((d) => ({ ...d, wawancara: [...d.wawancara, { id: uid(), peran: "leader", kode: kodeBerikut(d.wawancara, "leader"), jawaban: {}, tambahan: "" }] }))}>+ Wawancara Leader</button>
             <button className="btn-ghost" onClick={() => ubah((d) => ({ ...d, wawancara: [...d.wawancara, { id: uid(), peran: "sales", kode: kodeBerikut(d.wawancara, "sales"), jawaban: {}, tambahan: "" }] }))}>+ Wawancara Sales</button>
+            <button className="btn-ghost" onClick={() => { const id=uid(); ubah(d=>({...d,wawancara:[...d.wawancara,{id,peran:"pelanggan",kode:kodeBerikut(d.wawancara,"pelanggan"),jawaban:{},tambahan:""}]})); setNarasumberAktif(id); }}>+ Wawancara Pelanggan</button>
           </div>
         )}
-        <div style={{ ...kecil, marginTop: 8 }}>Identitas otomatis memakai kode (Leader, Sales A, Sales B). Tiga pertanyaan utama sama untuk semua narasumber. Mode Pendalaman menambahkan tiga pertanyaan netral sesuai peran Leader atau Sales. Kolom <b>Tema</b> opsional; gunakan jika relevan untuk membandingkan keterangan.</div>
+        <div style={{ ...kecil, marginTop: 8 }}>Identitas otomatis memakai kode, bukan nama. Leader dan Sales memiliki tiga pertanyaan umum yang sama. Pelanggan memiliki pertanyaan sesuai pengalaman berkunjung. Mode Pendalaman menambahkan pertanyaan sesuai peran. Kolom <b>Tema</b> opsional. Pelanggan diwawancarai secara sukarela, singkat (sekitar 2–3 menit), tanpa mengganggu transaksi; hasilnya bukan skor kepuasan.</div>
       </div>
 
       {tema.length > 0 && (
@@ -1076,15 +1108,16 @@ export default function AnalisisToko({ profile }) {
         return (
           <div key={w.id} style={kartu}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <div style={{ fontWeight: 600 }}>{w.kode} <span style={{ ...kecil, fontWeight: 400 }}>({w.peran === "leader" ? "store leader" : "sales"})</span></div>
+              <div style={{ fontWeight: 600 }}>{w.kode} <span style={{ ...kecil, fontWeight: 400 }}>({w.peran === "leader" ? "store leader" : w.peran === "pelanggan" ? "pelanggan" : "sales"})</span></div>
               {canEdit && <button className="btn-ghost" style={{ fontSize: 12, color: "var(--danger-text)" }} onClick={() => { if (window.confirm(`Hapus catatan wawancara ${w.kode}?`)) hapusItem("wawancara", w.id); }}>Hapus</button>}
             </div>
+            {w.peran === "pelanggan" && <div style={{...kecil, marginBottom:8}}>{PEMBUKA_PELANGGAN} Catat pengalaman secara anonim; hindari nomor kontak dan identitas pribadi.</div>}
             {qs.map((q, i) => {
               const j = w.jawaban?.[q.id] || { teks: "", tema: "" };
               return (
                 <div key={q.id} style={{ marginBottom: 10, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
-                  {i === 0 && q.inti && !q.riwayat && <div style={{ ...kecil, marginBottom: 8, fontWeight: 600 }}>Pertanyaan umum · Leader & Sales</div>}
-                  {q.khusus && !q.riwayat && (i === 0 || !qs[i - 1].khusus) && <div style={{ ...kecil, marginBottom: 8, fontWeight: 600 }}>Pertanyaan khusus {w.peran === "leader" ? "Store Leader" : "Sales"}</div>}
+                  {i === 0 && q.inti && !q.riwayat && <div style={{ ...kecil, marginBottom: 8, fontWeight: 600 }}>{w.peran === "pelanggan" ? "Pertanyaan pengalaman pelanggan" : "Pertanyaan umum · Leader & Sales"}</div>}
+                  {q.khusus && !q.riwayat && (i === 0 || !qs[i - 1].khusus) && <div style={{ ...kecil, marginBottom: 8, fontWeight: 600 }}>Pertanyaan khusus {w.peran === "leader" ? "Store Leader" : w.peran === "pelanggan" ? "Pelanggan" : "Sales"}</div>}
                   {q.riwayat && <div style={{ ...kecil, marginBottom: 4 }}>Pertanyaan sebelumnya · riwayat jawaban</div>}
                   <div style={{ fontSize: 13, marginBottom: 4 }}>{q.teks}</div>
                   <Teks rows={2} value={j.teks} disabled={!canEdit} placeholder="Catat inti jawaban sesuai ucapan narasumber..."
@@ -1113,13 +1146,13 @@ export default function AnalisisToko({ profile }) {
               <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{j.teks}</div>
               <button type="button" className="btn-ghost" onClick={() => {
                 const draft = String(data.ringkasanWawancaraPpt || "").trim();
-                const entry = `Keterangan narasumber: ${j.teks.trim()}`;
+                const entry = `${w.peran === "pelanggan" ? "Keterangan pelanggan (kualitatif)" : "Keterangan narasumber"}: ${j.teks.trim()}`;
                 if (!draft.split("\n").includes(entry)) set("ringkasanWawancaraPpt", [draft, entry].filter(Boolean).join("\n"));
               }}>+ Tambahkan ke draft PPT</button>
             </div>
           )))}
         </div>}
-        <Teks rows={4} value={data.ringkasanWawancaraPpt || ""} disabled={!canEdit} placeholder="Berdasarkan keterangan tim toko, ..." onChange={(v) => set("ringkasanWawancaraPpt", v)} />
+        <Teks rows={4} value={data.ringkasanWawancaraPpt || ""} disabled={!canEdit} placeholder="Berdasarkan keterangan narasumber, ..." onChange={(v) => set("ringkasanWawancaraPpt", v)} />
       </div>
 
       {/* Uji Hipotesis Anti-Bias Konfirmasi */}
@@ -1265,7 +1298,7 @@ export default function AnalisisToko({ profile }) {
         return <div key={x.id} style={kartu}>
           <div style={judulKartu}>Insight {i+1}</div>
           <Field label="Jenis insight"><Pilih value={x.jenis} disabled={!canEdit} onChange={v=>edit("jenis",v)} opsi={[["","Pilih jenis"],...["Hambatan","Aspirasi","Usulan","Praktik positif","Kebutuhan","Informasi lainnya"].map(v=>[v,v])]}/></Field>
-          <Field label="Peran narasumber (tanpa nama)"><Pilih value={x.peran} disabled={!canEdit} onChange={v=>edit("peran",v)} opsi={[["","Pilih peran"],...["Sales","Leader","Admin","Teknisi","Tim toko","Lainnya"].map(v=>[v,v])]}/></Field>
+          <Field label="Peran narasumber (tanpa nama)"><Pilih value={x.peran} disabled={!canEdit} onChange={v=>edit("peran",v)} opsi={[["","Pilih peran"],...["Sales","Leader","Pelanggan","Admin","Teknisi","Tim toko","Lainnya"].map(v=>[v,v])]}/></Field>
           <Field label="Ringkasan informasi anonim"><Teks rows={4} value={x.ringkasan} disabled={!canEdit} onChange={v=>edit("ringkasan",v)} placeholder="Catat informasi aktual tanpa nama atau rincian yang mengidentifikasi narasumber."/></Field>
           <Field label="Status validasi"><Pilih value={x.validasi} disabled={!canEdit} onChange={v=>edit("validasi",v)} opsi={["Disampaikan narasumber","Didukung beberapa narasumber","Terverifikasi","Tidak terkonfirmasi"].map(v=>[v,v])}/></Field>
           <details><summary>Pendalaman & tindak lanjut (opsional)</summary>
@@ -1407,7 +1440,7 @@ export default function AnalisisToko({ profile }) {
           <>
             <div style={{...kartu, borderLeft:"4px solid #F4B740"}}>
               <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap",alignItems:"center"}}><strong>Mode pengisian</strong><div style={{display:"flex",gap:6}}><button className={mode === "ringkas" ? "btn" : "btn-ghost"} onClick={()=>{setMode("ringkas");setVersi("inti");}}>Ringkas</button><button className={mode === "mendalam" ? "btn" : "btn-ghost"} onClick={()=>{setMode("mendalam");setVersi("lengkap");}}>Pendalaman</button></div></div>
-              <div style={{...kecil,marginTop:8}}>Ringkas: 3 pertanyaan umum untuk semua narasumber. Pendalaman: 3 pertanyaan umum dan 3 pertanyaan khusus sesuai peran. Pertanyaan sendiri dan jawaban sebelumnya tetap tersedia. Tidak semua pertanyaan wajib dijawab.</div>
+              <div style={{...kecil,marginTop:8}}>Ringkas: 3 pertanyaan umum Leader dan Sales, atau 3 pertanyaan pengalaman pelanggan. Pendalaman: 3 pertanyaan tambahan sesuai peran. Pertanyaan sendiri dan jawaban sebelumnya tetap tersedia. Tidak semua pertanyaan wajib dijawab.</div>
               <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginTop:12}}>{[["Catatan",data.fakta.filter(f=>f.isi?.trim()).length],["Narasumber",data.wawancara.length],["Dugaan",data.hipotesis.filter(h=>h.teks?.trim()).length]].map(([label,n])=><div key={label} style={{background:"var(--surface-alt)",padding:10,borderRadius:8}}><div style={kecil}>{label}</div><strong style={{fontSize:20}}>{n}</strong></div>)}</div>
               <div style={{...kecil,marginTop:10}}>{data.dikonfirmasi ? (saved ? "Dikonfirmasi · siap export" : "Konfirmasi belum disimpan") : "Draft · belum masuk detail laporan bulanan"}</div>
             </div>
