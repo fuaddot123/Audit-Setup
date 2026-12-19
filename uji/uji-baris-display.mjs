@@ -214,6 +214,12 @@ console.log("\n=== 9. PEMANGGILNYA memakai kelas yang benar ===");
   cek("skor mengeluarkan hanya unit di luar batas BA dan mempertahankan catatan bulanan",
     skor.unit_dinilai === 2 && skor.unit_dalam_batas === 2 && skor.skor_display === 92.5);
   cek("unit baru masuk pada hari mulai pajang", !M.mulaiSetelahBA(november.unit, "2026-11-01"));
+
+  const terkoreksi = M.displaySaatAudit({ ...UNIT_LEWAT, tanggal_pajang: "2026-11-24", tanggal_awal_sn: "2026-09-07" }, "2026-12-19");
+  cek("25 hari display aman meski SN berumur 103 hari", terkoreksi.umur_hari === 25 && terkoreksi.umur_sn_hari === 103 && terkoreksi.status_umur === "Aman");
+  const pdf = M.barisDisplayHtml([terkoreksi], { ...OPSI_BARU, tglAudit: undefined, sertakanUmurSN: true });
+  cek("PDF memisahkan umur display dan keterangan SN", pdf.includes("25 hr / 60") && pdf.includes("Umur SN: 103 hari") && !pdf.includes("lewat"));
+  cek("data lawas tanpa umur SN tetap dapat dihitung", M.displaySaatAudit(UNIT_LEWAT, "2026-09-19").umur_sn_hari === null);
 }
 
 fs.unlinkSync(tmp);

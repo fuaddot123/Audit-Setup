@@ -11,15 +11,15 @@
 // DAFTAR UNIT PER BULAN: tiap bulan dimulai KOSONG, sama seperti Stock Opname.
 // Unit muncul di daftar bulan itu kalau auditor menambah atau mengimpornya
 // (tercatat di tabel display_unit_periode). Daftar bulan lalu TIDAK terbawa.
-// Umur dihitung pada tanggal audit dari tanggal_pajang (display_unit). Impor
-// ulang mengenali unit lewat Serial Number dan memakai ulang barisnya.
+// Umur dihitung pada tanggal audit dari tanggal pajang periode tersebut.
+// Impor ulang memperbarui umur dan memakai ulang unit dengan SN yang sama.
 // Reset dan hapus audit hanya menyentuh bulan yang dibuka.
 // ============================================================
 
 import { useState } from "react";
 import { supabase } from "../lib/supabaseClient";
 import { compressImage } from "./AuditInventaris";
-import { pecahTeksTabel, olahMatriks } from "../lib/impor-display";
+import { pecahTeksTabel, olahMatriks, cariTanggalAcuan, kunciSerialDisplay } from "../lib/impor-display";
 import { hitungSkorDisplayBA, mulaiSetelahBA } from "../lib/baris-display";
 
 // ── Bantuan ────────────────────────────────────────────────────────────
@@ -84,6 +84,8 @@ export function barisDisplayBaru(tanggalPajang = new Date().toISOString().slice(
     program_brand: false,
     program_nama: "",
     tanggal_pajang: tanggalPajang,
+    tanggal_awal_sn: null,
+    tanggal_sumber_nexa: null,
     umur_hari: 0,
     batas_hari: null,
     status_umur: "Aman",
@@ -125,12 +127,12 @@ function potong(arr, n = 100) {
 
 // Id unit (dari `ids`) yang terdaftar di `period`.
 async function ambilUnitPeriode({ period, ids }) {
-  const hasil = new Set();
+  const hasil = new Map();
   for (const bagian of potong(ids, 150)) {
     const { data, error } = await supabase.from("display_unit_periode")
-      .select("display_unit_id").eq("period", period).in("display_unit_id", bagian);
+      .select("*").eq("period", period).in("display_unit_id", bagian);
     if (error) throw error;
-    (data || []).forEach((r) => hasil.add(r.display_unit_id));
+    (data || []).forEach((r) => hasil.set(r.display_unit_id, r));
   }
   return hasil;
 }
@@ -167,7 +169,7 @@ export async function hapusDisplayUntukPeriode({ branchId, period, isolate, user
     kondisiPeriodeIni.push(...(data || []));
   }
 
-  const unitIdsPeriodeIni = [...new Set([...terdaftar, ...kondisiPeriodeIni.map((k) => k.display_unit_id)])];
+  const unitIdsPeriodeIni = [...new Set([...terdaftar.keys(), ...kondisiPeriodeIni.map((k) => k.display_unit_id)])];
   if (!unitIdsPeriodeIni.length) return;
 
   const punyaJejakLain = new Set();
@@ -363,6 +365,7 @@ export async function muatDisplay({ branchId, period, isolate, userId }) {
 
   const rows = relevan.map((u) => {
     const k = kondisiByUnit[u.id] || null;
+    const catatanUmur = terdaftarPeriode.get(u.id);
     return {
       id: u.id,
       kondisi_id: k ? k.id : null,
@@ -372,7 +375,9 @@ export async function muatDisplay({ branchId, period, isolate, userId }) {
       sku: u.sku || "",
       program_brand: !!u.program_brand,
       program_nama: u.program_nama || "",
-      tanggal_pajang: u.tanggal_pajang,
+      tanggal_pajang: catatanUmur?.tanggal_pajang ?? u.tanggal_pajang,
+      tanggal_awal_sn: catatanUmur?.tanggal_awal_sn ?? null,
+      tanggal_sumber_nexa: catatanUmur?.tanggal_sumber_nexa ?? null,
       tanggal_turun: u.tanggal_turun,
       batas_hari: u.batas_hari,
       peringatan_sebelum_hari: standarRes.data?.peringatan_sebelum_hari,
@@ -418,7 +423,6 @@ export async function muatSkorDisplayBA({ branchId, period, batasTanggal }) {
       .select("id,display_unit_id,audit_date,skor_saat_audit,batas_hari_saat_audit,unit:display_unit!inner(tanggal_pajang,brand),opsi:display_kondisi_opsi(skor)")
       .eq("period", period)
       .eq("unit.branch_id", branchId)
-      .lte("unit.tanggal_pajang", batasTanggal)
       .order("audit_date", { ascending: false })
       .order("created_at", { ascending: false })
       .order("id")
@@ -426,6 +430,11 @@ export async function muatSkorDisplayBA({ branchId, period, batasTanggal }) {
     if (error) throw error;
     catatan.push(...data);
     if (data.length < ukuranHalaman) break;
+  }
+  const umurPeriode = await ambilUnitPeriode({ period, ids: [...new Set(catatan.map((row) => row.display_unit_id))] });
+  for (const row of catatan) {
+    const tanggal = umurPeriode.get(row.display_unit_id)?.tanggal_pajang;
+    if (tanggal) row.unit = { ...row.unit, tanggal_pajang: tanggal };
   }
   const batasBrand = new Map(brandRes.data.map((row) => [row.brand, row.maks_hari_pajang]));
   return hitungSkorDisplayBA(catatan, standarRes.data, batasBrand, batasTanggal);
@@ -443,10 +452,12 @@ export function periksaDisplay(rows, batasTanggal) {
     if (r.baru) {
       if (!r.brand.trim()) galat.push(`${nama}: brand belum diisi.`);
       if (!r.model.trim()) galat.push(`${nama}: model belum diisi.`);
-      if (!r.tanggal_pajang) galat.push(`${nama}: tanggal mulai pajang belum diisi.`);
-      else if (mulaiSetelahBA(r, batasTanggal)) galat.push(`${nama}: tanggal mulai pajang melewati batas BA (${batasTanggal}).`);
       if (r.program_brand && !r.program_nama.trim())
         galat.push(`${nama}: ditandai ikut program brand tapi nama programnya kosong.`);
+    }
+    if (r.baru || r.umur_diperbarui) {
+      if (!r.tanggal_pajang) galat.push(`${nama}: tanggal mulai pajang belum diisi.`);
+      else if (mulaiSetelahBA(r, batasTanggal)) galat.push(`${nama}: tanggal mulai pajang melewati batas BA (${batasTanggal}).`);
     }
     if (r.turun && !r.perlakuan_kode)
       galat.push(`${nama}: ditandai turun display tapi perlakuannya belum dipilih.`);
@@ -523,24 +534,20 @@ export async function simpanDisplay({ rows, branchId, period, auditDate, userId,
       // aktif di cabang lain). Kalau ketemu, kita AMBIL ALIH (dicatat_oleh +
       // branch_id dipindah ke sini) daripada nyoba insert baris baru.
       let existingId = null;
-      let existingBranchId = null;
       const sn = r.serial_number.trim();
       if (sn) {
-        const { data: existing, error: findErr } = await supabase
-          .from("display_unit").select("id, branch_id")
-          .eq("serial_number", sn).is("tanggal_turun", null)
-          .maybeSingle();
+        const snDasar = kunciSerialDisplay(sn);
+        const { data: candidates, error: findErr } = await supabase
+          .from("display_unit").select("id")
+          .in("serial_number", [...new Set([sn, snDasar, `${snDasar}-`])]).is("tanggal_turun", null);
         if (findErr) throw new Error(`${r.brand} ${r.model}: ${findErr.message}`);
-        if (existing) { existingId = existing.id; existingBranchId = existing.branch_id; }
+        if (candidates.length > 1) throw new Error(`${r.brand} ${r.model}: lebih dari satu unit aktif dengan SN ${sn}.`);
+        const existing = candidates[0];
+        if (existing) existingId = existing.id;
       }
 
       if (existingId) {
-        // Kalau ternyata baris aktifnya ada di CABANG LAIN, ini berarti unit
-        // beneran "pindah" ke cabang ini (fisiknya sekarang ada di sini) —
-        // branch_id ikut dipindah, dan umur pajangnya dihitung ULANG dari
-        // tanggal yang diisi sekarang (bukan ikut tanggal lama di cabang
-        // asal, yang bisa jauh lebih tua dan bikin umurnya salah).
-        const pindahCabang = existingBranchId !== branchId;
+        // Cabang dan auditor aktif mengikuti lokasi pada audit ini.
         const dataUpdate = {
           dicatat_oleh: userId,
           branch_id: branchId,
@@ -550,7 +557,7 @@ export async function simpanDisplay({ rows, branchId, period, auditDate, userId,
           program_brand: r.program_brand,
           program_nama: r.program_brand ? r.program_nama.trim() : null,
         };
-        if (pindahCabang) dataUpdate.tanggal_pajang = r.tanggal_pajang;
+        // Tanggal terbaru diselaraskan melalui baris periode setelah upsert.
 
         // .select() dipaksa biar ketauan kalau RLS diem-diem nge-block
         // UPDATE-nya (Supabase nggak ngelempar error buat itu, cuma 0 baris
@@ -590,9 +597,11 @@ export async function simpanDisplay({ rows, branchId, period, auditDate, userId,
     // muncul di daftar bulan ini setelah halaman dimuat ulang dan ikut
     // terhapus kalau bulan ini direset.
     if (unitId) {
+      const payload = { display_unit_id: unitId, period, dicatat_oleh: userId,
+        tanggal_pajang: r.tanggal_pajang, tanggal_awal_sn: r.tanggal_awal_sn ?? null,
+        tanggal_sumber_nexa: r.tanggal_sumber_nexa ?? null };
       const { error: errDaftar } = await supabase.from("display_unit_periode")
-        .upsert({ display_unit_id: unitId, period, dicatat_oleh: userId },
-          { onConflict: "display_unit_id,period", ignoreDuplicates: true });
+        .upsert(payload, { onConflict: "display_unit_id,period", ignoreDuplicates: !(r.umur_diperbarui || r.baru) });
       if (errDaftar) throw new Error(`${r.brand} ${r.model}: gagal mencatat unit di periode ini — ${errDaftar.message}`);
     }
 
@@ -738,9 +747,18 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
   const [pratinjau, setPratinjau] = useState(null);
   const [galat, setGalat] = useState(null);
   const [sibuk, setSibuk] = useState(false);
+  const [tanggalLaporan, setTanggalLaporan] = useState(tanggalAcuan);
+  const [sumber, setSumber] = useState(null);
+
+  function proses(matriks, tanggalBerkas, tanggal) {
+    const hasil = olahMatriks(matriks, { cabang, tanggalBerkas, tanggalAcuan: tanggal });
+    if (hasil.galat) { setGalat(hasil.galat); setPratinjau(null); }
+    else { setGalat(null); setPratinjau(hasil); }
+  }
 
   async function olahBerkas(file) {
     setSibuk(true); setGalat(null); setPratinjau(null);
+    setSumber(null);
     try {
       const nama = (file.name || "").toLowerCase();
       let matriks;
@@ -756,8 +774,9 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
         // diformat; angka serial mentah tetap ditangani tanggalDari().
         matriks = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
       }
-      const hasil = olahMatriks(matriks, { cabang, tanggalAcuan });
-      if (hasil.galat) setGalat(hasil.galat); else setPratinjau(hasil);
+      const tanggalBerkas = cariTanggalAcuan([[nama]]);
+      setSumber({ matriks, tanggalBerkas });
+      proses(matriks, tanggalBerkas, tanggalLaporan);
     } catch (err) {
       setGalat("Berkasnya tidak bisa dibaca: " + (err?.message || String(err)));
     } finally {
@@ -767,9 +786,10 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
 
   function olahTempelan(teks) {
     setGalat(null);
-    if (!teks.trim()) { setPratinjau(null); return; }
-    const hasil = olahMatriks(pecahTeksTabel(teks), { cabang, tanggalAcuan });
-    if (hasil.galat) { setGalat(hasil.galat); setPratinjau(null); } else setPratinjau(hasil);
+    if (!teks.trim()) { setPratinjau(null); setSumber(null); return; }
+    const matriks = pecahTeksTabel(teks);
+    setSumber({ matriks, tanggalBerkas: null });
+    proses(matriks, null, tanggalLaporan);
   }
 
   return (
@@ -781,12 +801,21 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
       <div style={{ fontSize: 11.5, color: "var(--text-faint)", lineHeight: 1.55, marginBottom: 10 }}>
         Dua bentuk berkas dikenali. <b>(a)</b> Laporan monitoring display: kolom
         <b> Nama</b>, <b>SN</b>, <b>Umur Display</b>, <b>Cabang</b> — baris judul boleh ada di
-        atasnya, dan tanggal mulai pajang dihitung mundur dari umurnya.
+        atasnya. Tanggal Display dipakai jika tersedia; jika hanya ada Umur Display,
+        tanggal mulai pajang dihitung mundur dari tanggal laporan Nexa. Umur SN hanya keterangan.
         <b> (b)</b> Susunan sendiri: kolom <b>Brand</b>, <b>Model</b>, <b>Serial</b>,
         <b> Tanggal Pajang</b>. Urutan kolom bebas.
         <br />Kondisi fisik sengaja <b>tidak</b> diimpor — itu hasil pemeriksaan di tempat,
         bukan isi berkas.
       </div>
+      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, marginBottom: 10 }}>
+        Tanggal laporan Nexa (jika tidak tercantum di Excel)
+        <input className="input" type="date" value={tanggalLaporan} onChange={(e) => {
+          const tanggal = e.target.value;
+          setTanggalLaporan(tanggal);
+          if (sumber) proses(sumber.matriks, sumber.tanggalBerkas, tanggal);
+        }} />
+      </label>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
         <input type="file" accept=".xlsx,.xls,.csv,.txt" disabled={sibuk}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) olahBerkas(f); e.target.value = ""; }} />
@@ -814,8 +843,7 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
               meleset serentak dan tidak ada satu pun galat yang muncul. */}
           {pratinjau.acuan && (
             <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginBottom: 6 }}>
-              Umur dihitung dari <b>{pratinjau.acuan}</b>
-              {pratinjau.bentuk === "stok-serial" && " (diambil dari judul berkas)"}.
+              Tanggal laporan Nexa <b>{pratinjau.acuan}</b>. SN yang sudah tercatat akan diperbarui sesuai laporan ini.
             </div>
           )}
 
@@ -843,7 +871,7 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
           <div style={{ maxHeight: 190, overflow: "auto", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
               <thead><tr>
-                {["Brand", "Nama / Model", "Serial", "Umur", "Mulai Pajang"].map((h) => (
+                {["Brand", "Nama / Model", "Serial", "Umur Display", "Umur SN", "Mulai Pajang"].map((h) => (
                   <th key={h} style={{ textAlign: "left", padding: "5px 8px", borderBottom: "1px solid var(--border)", color: "var(--text-faint)", fontWeight: 600 }}>{h}</th>
                 ))}
               </tr></thead>
@@ -864,6 +892,7 @@ function PanelImpor({ onMasuk, onTutup, cabang, tanggalAcuan }) {
                     <td style={{ padding: "4px 8px" }}>
                       {r._umurDisplay == null ? "-" : `${r._umurDisplay} hr`}
                     </td>
+                    <td style={{ padding: "4px 8px" }}>{r._umurSn == null ? "-" : `${r._umurSn} hr`}</td>
                     <td style={{ padding: "4px 8px" }}>{r.tanggal_pajang}</td>
                   </tr>
                 ))}
@@ -1046,6 +1075,7 @@ function KartuUnit({ row, idx, canEdit, kondisiOpsi, perlakuanOpsi, mengunggah, 
   return (
     <div style={{ background: "var(--surface-alt)", padding: "12px 12px 12px 14px", borderRadius: 10, borderLeft: `3px solid ${warna}` }}>
       {row.setelahBA && <p style={{ fontSize: 12, color: WARNA_STATUS["Lewat Batas"] }}>Tanggal mulai pajang setelah batas BA. Sesuaikan tanggal untuk memasukkan unit ini.</p>}
+      {row.umur_sn_hari != null && <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginBottom: 5 }}>Umur SN: {row.umur_sn_hari} hari</div>}
 
       {/* Baris identitas unit */}
       {row.baru ? (
@@ -1077,7 +1107,7 @@ function KartuUnit({ row, idx, canEdit, kondisiOpsi, perlakuanOpsi, mengunggah, 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ fontSize: 11, color: "var(--text-faint)" }}>pajang {row.tanggal_pajang}</span>
             <span style={{ fontSize: 10.5, fontWeight: 700, padding: "3px 9px", borderRadius: 20, background: `${warna}22`, color: warna }}>
-              {umur} hari
+              Display {umur} hari
               {row.batas_hari != null && ` / ${row.batas_hari}`}
               {sisa != null && sisa < 0 && ` · lewat ${Math.abs(sisa)} hari`}
             </span>

@@ -300,7 +300,7 @@ export function cetakBaruHtml({
   + `<span class="kanan">${displayDipajang} dipajang \u00b7 ${displayLewat} lewat batas`
   + (displayTanggalAudit ? ` \u00b7 per ${esc(displayTanggalAudit)}` : "") + `</span></div>`
   + `<table class="k-tbl"><thead><tr><th style="width:23%">Brand / Model</th><th style="width:12%">Serial</th>`
-  + `<th style="width:11%">Mulai Pajang</th><th style="width:14%">Umur saat audit</th>`
+  + `<th style="width:11%">Mulai Pajang</th><th style="width:14%">Umur Display saat audit</th>`
   + `<th style="width:15%">Kondisi</th><th>Program / Perlakuan</th></tr></thead>`
   + `<tbody>${displayBarisHtml}</tbody></table>`
   + (displayFotoHtml ? `<div style="margin-top:6px">${displayFotoHtml}</div>` : "")

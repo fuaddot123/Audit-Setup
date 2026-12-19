@@ -107,6 +107,24 @@ cek("acuan terbaca dari judul", jelasStok.acuan === "2026-09-01", jelasStok.acua
 cek("tanggal pajang dihitung mundur", jelasStok.rows[0]?.tanggal_pajang === "2026-08-10",
   jelasStok.rows[0]?.tanggal_pajang);
 
+const nexa = M.olahMatriks([
+  ["Nama", "SN", "Umur Display", "Umur SN", "Cabang"],
+  ["Ideapad Slim 3", "ABC123", 25, 103, "Kediri"],
+], { cabang: "Kediri", tanggalBerkas: "2026-12-19", tanggalAcuan: "2026-12-17" });
+const baru = nexa.rows[0];
+cek("tanggal laporan file mengalahkan tanggal audit", baru.tanggal_pajang === "2026-11-24");
+cek("umur SN punya tanggal awal sendiri", baru.tanggal_awal_sn === "2026-09-07");
+const lama = { tanggal_pajang: "2026-09-08", kondisi_kode: "baik" };
+const koreksi = { ...lama, ...M.dataUmurImpor(lama, baru) };
+cek("impor SN yang sudah ada memperbarui umur dan mempertahankan kondisi", koreksi.tanggal_pajang === "2026-11-24" && koreksi.kondisi_kode === "baik");
+cek("laporan lama tidak menimpa laporan yang lebih baru", Object.keys(M.dataUmurImpor(koreksi, { ...baru, tanggal_sumber_nexa: "2026-12-18" })).length === 0);
+cek("SN dengan pemisah akhir dikenali", M.kunciSerialDisplay("abc123-") === M.kunciSerialDisplay("ABC123"));
+const langsung = M.olahMatriks([
+  ["Nama", "SN", "Tanggal Display", "Umur Display", "Umur SN", "Cabang"],
+  ["Ideapad Slim 3", "ABC123", "2026-11-24", 100, 103, "Kediri"],
+], { cabang: "Kediri", tanggalAcuan: "2026-12-19" });
+cek("tanggal display eksplisit diprioritaskan", langsung.rows[0]?.tanggal_pajang === "2026-11-24" && langsung.rows[0]?._umurDisplay === 25);
+
 console.log("\n=== 6. Berkas salah ditolak dengan alasan terbaca ===");
 const salah = M.olahMatriks(M.pecahTeksTabel("Nama,Jumlah\nMeja,3\n"));
 cek("ditolak", !!salah.galat);

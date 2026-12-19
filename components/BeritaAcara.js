@@ -13,6 +13,7 @@ import { cetakBaruHtml } from "./BeritaAcaraCetakBaru";
 import { NexaImportedRow } from "./NexaOpnameImport";
 import { nexaBaReference, nexaAppendixHtml } from "../lib/nexaOpnameImport";
 import { barisDisplayHtml, batasTanggalPajangBA, displaySaatAudit, mulaiSetelahBA, umurTerhadap } from "../lib/baris-display";
+import { kunciSerialDisplay, dataUmurImpor } from "../lib/impor-display";
 import {
   DisplaySection, muatDisplay, muatSkorDisplayBA, simpanDisplay, periksaDisplay,
   barisDisplayBaru, uploadDisplayMedia, hapusDisplayUntukPeriode,
@@ -232,7 +233,7 @@ export default function BeritaAcara({ profile }) {
   const batasTanggalDisplay = batasTanggalPajangBA(viewPeriod, auditDate);
   const displayRowsForm = displayRows.flatMap((row, indeksForm) => {
     const setelahBA = mulaiSetelahBA(row, batasTanggalDisplay);
-    if (setelahBA && !row.baru) return [];
+    if (setelahBA && !row.baru && !row.umur_diperbarui) return [];
     return [{ ...displaySaatAudit(row, auditDate), indeksForm, setelahBA }];
   });
   const displayRowsSaatAudit = displayRowsForm.filter((row) => !row.setelahBA);
@@ -483,7 +484,8 @@ export default function BeritaAcara({ profile }) {
 
   // Impor "pintar": dibandingin (diff) sama unit yang lagi "masih dipajang"
   // di cabang ini, dicocokin lewat Serial Number.
-  // - Unit di file yang SN-nya belum ada di daftar sekarang -> ditambahin baru.
+  // - SN yang sudah ada diperbarui tanggal display dan informasi umur SN.
+  // - Unit baru ditambahkan.
   // - Unit yang lagi masih dipajang tapi SN-nya HILANG dari file baru ->
   //   otomatis ditandai turun. Perlakuannya TETEP wajib diisi manual
   //   (lihat periksaDisplay) sebelum Simpan — sistem nggak nebak alasannya.
@@ -491,23 +493,31 @@ export default function BeritaAcara({ profile }) {
   //   soalnya nggak ada kunci yang bisa dipercaya buat mastiin itu unit
   //   yang sama antara database dan file.
   function imporDisplay(barisBaru) {
-    const kunci = (sn) => (sn || "").trim().toUpperCase();
-    const snDiFile = new Set(barisBaru.map((r) => kunci(r.serial_number)).filter(Boolean));
+    const kunci = kunciSerialDisplay;
+    const imporBySN = new Map(barisBaru.filter((r) => kunci(r.serial_number)).map((r) => [kunci(r.serial_number), r]));
 
     // Dihitung dari state SEKARANG (bukan di dalam updater) biar pesan
     // ringkasannya nggak keitung dobel kalau updater-nya sempat jalan 2x.
     const akanTurun = displayRows.filter((r) => {
       const sn = kunci(r.serial_number);
-      return !r.baru && !mulaiSetelahBA(r, batasTanggalDisplay) && r.masih_dipajang && !r.turun && sn && !snDiFile.has(sn);
+      return !r.baru && !mulaiSetelahBA(r, batasTanggalDisplay) && r.masih_dipajang && !r.turun && sn && !imporBySN.has(sn);
     });
 
     setDisplayRows((prev) => {
       const idsTurun = new Set(akanTurun.map((r) => r.id));
-      const hasilTandai = prev.map((r) => (idsTurun.has(r.id) ? { ...r, turun: true } : r));
-      const snSudahAda = new Set(hasilTandai.map((r) => kunci(r.serial_number)).filter(Boolean));
+      const hasilTandai = prev.map((r) => {
+        if (idsTurun.has(r.id)) return { ...r, turun: true };
+        const sumber = imporBySN.get(kunci(r.serial_number));
+        if (sumber && r.masih_dipajang) return { ...r, ...dataUmurImpor(r, sumber), turun: false };
+        return r;
+      });
+      const snSudahAda = new Set(hasilTandai.filter((r) => r.masih_dipajang).map((r) => kunci(r.serial_number)).filter(Boolean));
       const barisBenerBaru = barisBaru.filter((r) => {
         const sn = kunci(r.serial_number);
-        return !sn || !snSudahAda.has(sn);
+        if (!sn) return true;
+        if (snSudahAda.has(sn)) return false;
+        snSudahAda.add(sn);
+        return true;
       });
       return [
         ...hasilTandai,
@@ -516,7 +526,7 @@ export default function BeritaAcara({ profile }) {
           brand: r.brand,
           model: r.model,
           serial_number: r.serial_number || "",
-          tanggal_pajang: r.tanggal_pajang,
+          ...dataUmurImpor({}, r),
           program_nama: r.program_nama || "",
           program_brand: !!r.program_nama,
         })),
@@ -590,7 +600,7 @@ export default function BeritaAcara({ profile }) {
       // pengecekan ini ada di bawah, sesudah Berita Acara & Inventaris
       // tersimpan — kalau gagal, ID barisnya belum sempat dicatat dan
       // simpan ulang membuat baris DOBEL.
-      const displayDisimpan = displayRows.filter((row) => row.baru || !mulaiSetelahBA(row, batasTanggalDisplay));
+      const displayDisimpan = displayRows.filter((row) => row.baru || row.umur_diperbarui || !mulaiSetelahBA(row, batasTanggalDisplay));
       const galatDisplay = periksaDisplay(displayDisimpan, batasTanggalDisplay);
       if (galatDisplay.length) throw new Error(galatDisplay.join(" "));
 
@@ -1040,6 +1050,7 @@ export default function BeritaAcara({ profile }) {
 
   async function exportPDF() {
     if (!selectedBranch) { setError("Cabang belum kepilih \u2014 nggak bisa cetak PDF."); return; }
+    if (displayRows.some((row) => row.umur_diperbarui)) { setError("Simpan hasil impor Monitoring Display sebelum mencetak PDF."); return; }
     if (!selectedEntryId && [...stockKat1, ...stockKat2].some((r) => r.nexa)) { setError("Simpan BA terlebih dahulu untuk memperoleh nomor referensi acuan adjust stock."); return; }
     const printDate = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
 
@@ -1211,7 +1222,7 @@ export default function BeritaAcara({ profile }) {
       const displayBarisBaru = barisDisplayHtml(dUnit, {
         esc, labelKondisi, labelPerlakuan,
         kelasOk: "k-ok", kelasBad: "k-bad",
-        sertakanCatatan: true,
+        sertakanCatatan: true, sertakanUmurSN: true,
       });
 
       const htmlBaru = cetakBaruHtml({
