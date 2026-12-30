@@ -159,7 +159,7 @@ function loadPptxGenJS() {
 // (menghindari masalah format WebP, CORS/404, atau gambar rusak yang bikin XML slide korup).
 async function toSafeDataUrl(url) {
   if (!url || typeof url !== "string") return null;
-  
+
   try {
     const res = await fetch(url, { mode: "cors" });
     if (!res.ok) return null;
@@ -445,9 +445,143 @@ const REPORT_TREND_TITLES = {
   "Service Ratio": "Tren Service Ratio — 6 bulan",
   "Audit Kas Kecil": "Tren posisi kas kecil — 6 bulan",
 };
-function MonthlyAuditReview({review,draft,setDraft,onExport,onBack,generating,progress}) {
-  const [tab,setTab]=useState("summary");
-  const tabs=[["summary","01 · Validasi Data"],["performance","02 · Audit Performance"],["patterns","03 · Temuan & Risiko"],["insights","04 · Analisis & Insight"],["controls","05 · Pengendalian & Best Practice"],["photos","06 · Dokumentasi Foto"],["final","07 · Kesimpulan & Rekomendasi"],["preview","08 · Preview & Export"]];
+// Persiapan, review dan ekspor menggunakan satu salinan data periode terpilih.
+const pengaturanAwal = {format:"complete",showTrend:true,showPhotos:true,photoPerSlide:2};
+const gayaBaris = {display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"};
+const gayaPanel = {background:"var(--surface)",border:"1px solid var(--border)",borderRadius:12,padding:16,minWidth:0};
+const gayaKecil = {fontSize:12.5,lineHeight:1.6,color:"var(--text-secondary)"};
+function Tahapan({aktif}) {
+  return <ol aria-label="Tahapan laporan" style={{...gayaBaris,padding:0,listStyle:"none",margin:"0 0 18px"}}>
+    {["Persiapan","Review hasil audit","Finalisasi"].map((nama,i)=>
+      <li key={nama} aria-current={aktif===i+1?"step":undefined} style={{flex:"1 1 100px",padding:"9px 0",fontSize:13,fontWeight:aktif===i+1?700:500,
+        color:aktif===i+1?"inherit":"var(--text-secondary)",borderBottom:"3px solid "+(aktif===i+1?"#9165e8":aktif>i+1?"#159869":"var(--border)")}}>
+        {aktif>i+1?"✓":i+1} · {nama}
+      </li>)}
+  </ol>;
+}
+function OpsiLaporan({value,onChange,disabled}) {
+  return <div style={{display:"grid",gap:10,margin:"10px 0 16px",fontSize:13}}>
+    <label>Format laporan
+      <select className="input" style={{display:"block",width:"100%",marginTop:5}} disabled={disabled} value={value.format} onChange={e=>onChange({format:e.target.value})}>
+        <option value="complete">Lengkap</option><option value="management">Manajemen</option>
+      </select>
+    </label>
+    <div style={gayaKecil}>{value.format==="complete"?"Semua tabel dan lampiran audit.":"Ikhtisar cabang, pola berulang dan materi pilihan, tanpa lampiran detail."}</div>
+    <div style={gayaBaris}>
+      <label><input type="checkbox" disabled={disabled} checked={value.showTrend} onChange={e=>onChange({showTrend:e.target.checked})}/> Grafik tren 6 bulan</label>
+      <label><input type="checkbox" disabled={disabled} checked={value.showPhotos} onChange={e=>onChange({showPhotos:e.target.checked})}/> Dokumentasi foto</label>
+    </div>
+    <div style={gayaKecil}>{!value.showPhotos?"Foto dan tautan video tidak disertakan.":value.format==="complete"?"Foto pilihan di laporan utama. Sisanya masuk lampiran.":"Hanya dokumentasi yang kamu pilih yang akan disertakan."}</div>
+  </div>;
+}
+function kelengkapan(review,analisis) {
+  const p=review.performance;
+  return [
+    ["Berita Acara",x=>!!x.stock],
+    ["Audit SOP",x=>x.sop!=null],
+    ["Inventaris",x=>x.invTotal!=null],
+    ["Kas kecil",x=>x.cash!=null],
+    ["Kesehatan stok",x=>x.kes!=null],
+    ["Service Ratio",x=>[x.svc.l,x.svc.a,x.svc.legacy].some(Number.isFinite)],
+    ["Stock Opname",x=>!!x.stock?.total],
+    ["Monitoring Display",x=>x.display.skor_display!=null],
+    ["Analisis Toko terkonfirmasi",x=>(analisis[x.id]||[]).some(e=>e.data?.dikonfirmasi===true)]
+  ].map(([nama,ok])=>({nama,kurang:p.filter(x=>!ok(x)).map(x=>x.name)}));
+}
+function bagianUtama(review,draft) {
+  const isi=[];
+  for(const tabel of review.tables){
+    if(draft.format==="complete") isi.push({tabel});
+    else if(tabel.title==="Branch Performance Overview")
+      isi.push({tabel:{...tabel,title:"Ringkasan kinerja cabang",note:"Tanda — berarti data belum tersedia atau tidak dinilai. * pada nama menandai cabang baru. * pada kepatuhan menandai sumber belum lengkap."}});
+    if(draft.showTrend && REPORT_TREND_TITLES[tabel.title]) isi.push({tren:tabel.title});
+  }
+  if(draft.format==="management" && review.patterns.length) {
+    isi.push({tabel:{title:"Temuan berulang",note:"Berdasarkan audit yang dapat dibandingkan. Frekuensi tidak menentukan tingkat risiko.",
+      headers:["Temuan","Sumber","Cabang","Maks. audit"],rows:review.patterns.slice(0,5).map(x=>[x.text,x.source==="sop"?"SOP":"Inventaris",x.branches.join(", "),x.streak])}});
+  }
+  return isi;
+}
+function mediaLaporan(review,draft) {
+  return draft.showPhotos ? review.photos.filter(f=>draft.format==="complete"||draft.photoSelected[f.id]) : [];
+}
+function daftarPilihan(review,draft) {
+  const pilih=a=>a.filter(x=>draft.selected[x.id]);
+  const penting=review.significant.filter(x=>draft.significantSelected[x.id]);
+  const media=mediaLaporan(review,draft);
+  const utama=media.filter(f=>draft.photoSelected[f.id]);
+  const lainnya=media.filter(f=>!draft.photoSelected[f.id]);
+  return {penting,utama,lainnya,insight:pilih(review.insights),kontrol:pilih(review.controls),praktik:pilih(review.practices)};
+}
+function hitungBukti(list) { return list.reduce((n,f)=>n+f.media.length,0); }
+function ruangDraf(profile,period) {
+  if(!profile?.id || !profile.role || profile.liatSebagai) return "";
+  return "kla.laporan."+JSON.stringify([profile.id,profile.role,profile.roleAsli||"",period])+".";
+}
+function kunciDraf(prefix,ids,choices) {
+  if(!prefix)return "";
+  return prefix+JSON.stringify([ids.map(String).sort(),Object.entries(choices).sort(([a],[b])=>a.localeCompare(b))]);
+}
+// Hanya teks pilihan auditor dan identitas cakupan yang disimpan. Tidak menyimpan file media, URL, atau jawaban mentah.
+function daftarDraf(prefix) {
+  if(!prefix || typeof window==="undefined")return [];
+  const hasil=[];
+  try {
+    for(let i=0;i<window.localStorage.length;i++) {
+      const key=window.localStorage.key(i);
+      if(!key?.startsWith(prefix))continue;
+      try {
+        const v=JSON.parse(window.localStorage.getItem(key));
+        if(!v?.ids?.length || !v.draft || !v.choices || kunciDraf(prefix,v.ids,v.choices)!==key)continue;
+        if(typeof v.draft.summary!=="string" || typeof v.draft.conclusion!=="string" || !Array.isArray(v.draft.actions)||!Array.isArray(v.draft.custom))continue;
+        hasil.push({...v,key});
+      } catch { /* abaikan entri lokal yang tidak dapat dibaca */ }
+    }
+  } catch { return []; }
+  return hasil.sort((a,b)=>b.time-a.time);
+}
+async function penandaSumber(review,extra) {
+  try {
+    const bytes=new TextEncoder().encode(JSON.stringify([review,extra]));
+    const hasil=await window.crypto.subtle.digest("SHA-256",bytes);
+    return Array.from(new Uint8Array(hasil),x=>x.toString(16).padStart(2,"0")).join("");
+  } catch { return ""; }
+}
+function pulihkanDraf(review,item) {
+  const d=item.draft;
+  const opsi={format:d.format==="management"?"management":"complete",showTrend:d.showTrend!==false,
+    showPhotos:d.showPhotos!==false,photoPerSlide:[1,2,4].includes(d.photoPerSlide)?d.photoPerSlide:2};
+  const sama=!!review.penanda && item.penanda===review.penanda;
+  const isi={...review.initial,...opsi,summary:d.summary,conclusion:d.conclusion,custom:d.custom,actions:d.actions,confirmed:false};
+  if(sama){
+    isi.selected=d.selected||{};
+    isi.significantSelected=d.significantSelected||{};
+    isi.photoSelected=d.photoSelected||{};
+  }else{
+    // ID temuan dan foto menggunakan indeks. Setelah perubahan data, jangan pakai pilihan lama.
+    isi.selected={}; isi.significantSelected={}; isi.photoSelected={};
+  }
+  return {isi,sama};
+}
+function Lipatan({judul,info,children,awal=false}){
+  const [buka,setBuka]=useState(awal);
+  return <div style={{...gayaPanel,padding:0,marginTop:10}}>
+    <button type="button" onClick={()=>setBuka(v=>!v)} aria-expanded={buka}
+      style={{...gayaBaris,textAlign:"left",cursor:"pointer",background:"transparent",color:"inherit",padding:"15px 16px",border:0,width:"100%"}}>
+      <span aria-hidden="true">{buka?"▾":"▸"}</span><strong style={{flex:"1 1 180px",fontSize:14}}>{judul}</strong>
+      <span style={gayaKecil}>{info}</span>
+    </button>
+    {buka&&<div style={{padding:"0 14px 14px"}}>{children}</div>}
+  </div>;
+}
+function MonthlyAuditReview({review,draft,setDraft,onExport,onBack,generating,progress,onSave,notice}) {
+  const [akhir,setAkhir]=useState(false);
+  const [preview,setPreview]=useState(false);
+  const top=useRef(null);
+  function pindah(v) {
+    setAkhir(v);setPreview(false);
+    top.current?.scrollIntoView({block:"start"});
+  }
   const update=fn=>setDraft(old=>({...fn(old),confirmed:false}));
   const panel={background:"var(--surface)",border:"1px solid var(--border)",borderRadius:14,padding:18,minWidth:0};
   const muted={fontSize:12,color:"var(--text-secondary)",lineHeight:1.55};
@@ -456,23 +590,121 @@ function MonthlyAuditReview({review,draft,setDraft,onExport,onBack,generating,pr
   const table=(items,repeat)=>items.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{["Temuan","Sumber","Jumlah cabang","Cabang",...(repeat?["Pengulangan tertinggi"]:[])].map(t=><th key={t} style={{textAlign:"left",padding:10,background:"var(--surface-alt)",borderBottom:"1px solid var(--border)"}}>{t}</th>)}</tr></thead><tbody>{items.map(x=><tr key={x.key}>{[x.text,x.source==="sop"?"SOP":"Inventaris",x.branches.length,x.branches.join(", "),...(repeat?[`${x.streak} audit`]:[])].map((v,i)=><td key={i} style={{padding:10,borderBottom:"1px solid var(--border)",verticalAlign:"top"}}>{v}</td>)}</tr>)}</tbody></table></div>:<p style={muted}>Tidak ada temuan teridentifikasi dari data yang tersedia.</p>;
   const dataTable=t=><div key={t.title} style={{...panel,marginBottom:12}}><h3 style={{margin:"0 0 6px"}}>{t.title}</h3><p style={muted}>{t.note}</p><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}><thead><tr>{t.headers.map((v,i)=><th key={i} style={{padding:9,background:"var(--surface-alt)",textAlign:"left"}}>{v}</th>)}</tr></thead><tbody>{t.rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} style={{padding:9,borderBottom:"1px solid var(--border)",verticalAlign:"top"}}>{String(v??"—")}</td>)}</tr>)}</tbody></table>{!t.rows.length&&<p style={muted}>Belum ada data yang dapat ditampilkan.</p>}</div></div>;
   const newId=()=>typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
-  return <section style={{padding:"0 24px 28px",maxWidth:1440}}><div style={panel}>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:16,flexWrap:"wrap"}}><div><div className="display" style={{fontSize:25,fontWeight:600}}>Monthly Audit Review</div><p style={{...muted,margin:"6px 0"}}>{periodeLabel(review.period)} · {review.scope.length} cabang dipilih · Draf dalam sesi halaman ini</p></div><button className="btn-ghost" disabled={generating} onClick={onBack}>Kembali ke pilihan laporan</button></div>
-    <div style={{...muted,margin:"12px 0",padding:10,borderRadius:8,background:"var(--surface-alt)"}}>Review menggunakan snapshot data yang sama dengan export PPT. Jika data sumber berubah, kembali dan muat ulang review. Belum tersimpan permanen. Cakupan SOP bukan pengganti realisasi KPI/visit.</div>
-    <nav aria-label="Bagian review" style={{display:"flex",flexWrap:"wrap",gap:7,margin:"16px 0 20px"}}>{tabs.map(([id,name])=><button key={id} className={tab===id?"btn":"btn-ghost"} disabled={generating} onClick={()=>setTab(id)}>{name}</button>)}</nav>
-    {tab==="summary"&&<><h3>Validasi kelengkapan sumber</h3>{review.warnings.map((w,i)=><p key={i} style={{...muted,color:"var(--warning-text)"}}>{w}</p>)}{dataTable({title:"Kelengkapan cabang",note:"Tidak ada data bukan berarti bebas temuan. Cek sumber audit sebelum finalisasi.",headers:["Cabang","Sumber belum tersedia / tidak dinilai"],rows:review.performance.map(x=>[x.name,x.missing.join(", ")||"Lengkap"] )})}<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(175px,1fr))",gap:10}}>{review.metrics.map(([l,v])=><div key={l} style={{...panel,background:"var(--surface-alt)",padding:14}}><div style={muted}>{l}</div><div style={{fontWeight:600,fontSize:17,marginTop:6}}>{v}</div></div>)}</div><h3>KPI tercatat</h3>{review.kpi.length?review.kpi.map((k,i)=><div key={i} style={{...panel,marginBottom:8}}><strong>{k.name}</strong><div style={muted}>KPI {reviewPct(k.total)} · Cakupan tercatat: {k.coverage??"—"} · Temuan tercatat: {k.temuan??"—"}. KPI mengikuti catatan auditor per periode, tidak disesuaikan ke filter cabang laporan.</div></div>):<p style={muted}>Belum ada data KPI periode ini.</p>}<details><summary style={{cursor:"pointer",marginTop:14}}>Cabang dalam cakupan ({review.scope.length})</summary><p style={muted}>{review.scope.join(", ")}</p></details><p style={muted}>Rata-rata indikator mengikuti laporan existing (cabang baru tidak masuk rata-rata jika dikecualikan di modul sumber). Data kosong tidak membuktikan tidak ada risiko.</p></>}
-    {tab==="performance"&&<>{review.tables.slice(0,10).map(dataTable)}{dataTable(review.lastAuditTable)}<label><input type="checkbox" checked={draft.showTrend!==false} disabled={generating} onChange={e=>update(d=>({...d,showTrend:e.target.checked}))}/> Sertakan grafik tren 6 bulan</label></>}
-    {tab==="patterns"&&<>{review.tables.slice(10).map(dataTable)}<h3>Temuan signifikan pilihan auditor</h3><p style={muted}>Frekuensi bukan materialitas. Pilih temuan yang layak mendapat perhatian manajemen; detail semua temuan tetap tersedia pada laporan lengkap.</p>{review.significant.map(f=><label key={f.id} style={{...panel,display:"block",padding:10,marginBottom:6}}><input type="checkbox" disabled={generating} checked={!!draft.significantSelected[f.id]} onChange={e=>update(d=>({...d,significantSelected:{...d.significantSelected,[f.id]:e.target.checked}}))}/> <b>{f.branch} · {f.title}</b>{f.note&&<div style={muted}>{f.note}</div>}</label>)}<h3>Temuan dominan</h3><p style={muted}>Jumlah cabang dengan temuan SOP/Inventaris yang tercatat pada audit terpilih. Tidak dijumlahkan sebagai kerugian.</p>{table(review.findings,false)}<h3>Temuan berulang</h3><p style={muted}>{review.previous?`${review.notRepeated} dari ${review.previous} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan.`:"Belum tersedia temuan pembanding sebelumnya yang memadai."} Pengulangan dihitung dari audit yang dapat dibandingkan, bukan bulan kalender berturut-turut.</p>{table(review.patterns,true)}<details style={{marginTop:14}}><summary>Riwayat per cabang</summary>{review.comparisonRows.map(x=><div key={x.branch.id} style={{...panel,marginTop:8}}><strong>{x.branch.name}</strong><div style={muted}>Pembanding: {x.prevPeriod||"Belum ada"} · Berulang: {x.berulang.length} · Tidak ditemukan kembali: {x.diperbaiki.length}</div>{x.berulang.map((f,i)=><div key={i} style={{fontSize:13,marginTop:5}}>{f.text} · {f.streak} audit</div>)}</div>)}</details></>}
-    {tab==="insights"&&<><p style={muted}>Pilih insight untuk slide manajemen. Ringkasan wawancara yang dipilih menggantikan bagian wawancara pada slide analisis cabang; jawaban mentah tidak diekspor. Pilih kesimpulan analisis cabang yang penting untuk laporan utama; detail lengkap tersedia di laporan lengkap.</p><div style={{display:"grid",gap:9}}>{selection(review.insights,"Belum ada insight terkonfirmasi yang tersedia.")}</div><h3>Insight tambahan auditor</h3>{draft.custom.map(x=><div key={x.id} style={{...panel,marginBottom:8}}><textarea className="input" style={textArea} rows={3} value={x.body} disabled={generating} placeholder="Insight dan dasar buktinya" onChange={e=>update(d=>({...d,custom:d.custom.map(y=>y.id===x.id?{...y,body:e.target.value}:y)}))}/><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:d.custom.filter(y=>y.id!==x.id)}))}>Hapus</button></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:[...d.custom,{id:newId(),body:""}]}))}>+ Tambah insight</button></>}
-    {tab==="controls"&&<><h3>Evaluasi Pengendalian Internal</h3><p style={muted}>Diambil dari analisis cabang terkonfirmasi terbaru. Pilih hasil yang layak dilaporkan; status belum diuji tetap ditampilkan sebagai belum diuji.</p><div style={{display:"grid",gap:9}}>{selection(review.controls,"Belum ada evaluasi pengendalian lengkap pada analisis terkonfirmasi.")}</div><h3>Best Practice</h3><p style={muted}>Hanya praktik tervalidasi pada lingkup uji yang dipilih otomatis. Indikasi awal boleh ditinjau tetapi tidak dianggap terbukti.</p><div style={{display:"grid",gap:9}}>{selection(review.practices,"Belum ada praktik kerja lengkap pada analisis terkonfirmasi.")}</div></>}
-    {tab==="photos"&&<><h3>Dokumentasi foto</h3><p style={muted}>Pilih temuan yang ingin ditampilkan pada laporan utama. Semua foto lainnya tetap disertakan dalam lampiran laporan lengkap, tanpa batas jumlah per temuan.</p><label>Foto per slide <select className="input" value={draft.photoPerSlide} onChange={e=>update(d=>({...d,photoPerSlide:Number(e.target.value)}))} disabled={generating}>{[1,2,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>{review.photos.map(f=><div key={f.id} style={{...panel,marginTop:10}}><label><input type="checkbox" checked={!!draft.photoSelected[f.id]} disabled={generating} onChange={e=>update(d=>({...d,photoSelected:{...d.photoSelected,[f.id]:e.target.checked}}))}/> <strong>{f.branch} · {f.title}</strong> ({f.media.length} bukti)</label><p style={muted}>{f.note}</p><div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{f.media.map((m,i)=>m.type==="video"?<a key={i} href={m.url} target="_blank" rel="noreferrer">Video {i+1}</a>:<img key={i} src={m.url} alt={`Bukti ${i+1}`} loading="lazy" style={{width:112,height:84,objectFit:"contain",background:"var(--surface-alt)"}}/>)}</div></div>)}{!review.photos.length&&<p style={muted}>Belum ada dokumentasi pada data audit terpilih.</p>}</>}
-    {tab==="final"&&<><h3>Executive Summary</h3><textarea className="input" style={textArea} rows={8} value={draft.summary} disabled={generating} onChange={e=>update(d=>({...d,summary:e.target.value}))}/><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><h3>Kesimpulan audit</h3><button className="btn-ghost" disabled={generating} onClick={()=>{if(window.confirm("Kembalikan kesimpulan dan rekomendasi ke draf otomatis?"))update(d=>({...d,conclusion:review.initial.conclusion,actions:review.initial.actions}));}}>Kembalikan draf otomatis</button></div><textarea className="input" style={textArea} rows={9} value={draft.conclusion} disabled={generating} onChange={e=>update(d=>({...d,conclusion:e.target.value}))}/><h3>Rekomendasi audit</h3>{draft.actions.map((x,i)=><div key={x.id} style={{...panel,marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}><strong>Rekomendasi {i+1}</strong><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:d.actions.filter(y=>y.id!==x.id)}))}>Hapus</button></div><div style={{display:"grid",gap:9,marginTop:9}}>{[["title","Judul"],["body","Usulan perbaikan"],["pic","Divisi / PIC usulan"],["target","Target perbaikan (opsional)"]].map(([key,label])=><label key={key} style={muted}>{label}{key==="body"?<textarea className="input" style={textArea} rows={3} value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>:<input className="input" value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>}</label>)}<label style={muted}>Prioritas<select className="input" value={x.priority} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,priority:e.target.value}:y)}))}>{["Belum ditentukan","Tinggi","Sedang","Rendah"].map(v=><option key={v}>{v}</option>)}</select></label></div></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:[...d.actions,{id:newId(),title:"",body:"",pic:"",target:"",priority:"Belum ditentukan"}]}))}>+ Tambah rekomendasi</button></>}
-    {tab==="preview"&&<><h3>Format laporan</h3><select className="input" value={draft.format} disabled={generating} onChange={e=>update(d=>({...d,format:e.target.value}))}><option value="complete">Complete Audit Report — termasuk lampiran & semua foto</option><option value="management">Management Report — foto terpilih</option></select><p style={muted}>Preview ini adalah urutan dan isi, bukan render PowerPoint.</p><div style={panel}><strong>Susunan laporan</strong><ol>{["Cover","Executive Summary",...review.tables.flatMap(t=>[t.title,...(draft.showTrend!==false&&REPORT_TREND_TITLES[t.title]?[REPORT_TREND_TITLES[t.title]]:[])]),...(review.significant.some(f=>draft.significantSelected[f.id])?["Temuan signifikan pilihan auditor"]:[]),"Dokumentasi temuan terpilih","Analisis Toko / Key Audit Insights","Evaluasi Pengendalian","Best Practice","Kesimpulan Audit","Rekomendasi Audit",...(draft.format==="complete"?["Lampiran detail BA, temuan, analisis, dokumentasi foto lainnya"]:[]),"Penutup"].map((v,i)=><li key={i}>{v}</li>)}</ol><h4>Executive Summary</h4><div style={{whiteSpace:"pre-wrap"}}>{draft.summary}</div><h4>Kesimpulan</h4><div style={{whiteSpace:"pre-wrap"}}>{draft.conclusion}</div><h4>Rekomendasi</h4>{draft.actions.map(x=><p key={x.id}><b>{x.title}</b> — {x.body}</p>)}<p style={muted}>Foto utama: {review.photos.filter(f=>draft.photoSelected[f.id]).reduce((n,f)=>n+f.media.length,0)} bukti; total tersedia: {review.photos.reduce((n,f)=>n+f.media.length,0)}.</p></div><div style={{...panel,marginTop:20,background:"var(--surface-alt)"}}><h3 style={{marginTop:0}}>Ringkasan pilihan laporan</h3><p style={muted}>{review.insights.filter(x=>draft.selected[x.id]).length+draft.custom.length} insight · {review.controls.filter(x=>draft.selected[x.id]).length} evaluasi pengendalian · {review.practices.filter(x=>draft.selected[x.id]).length} praktik kerja · {draft.actions.length} rekomendasi.</p><details><summary style={{cursor:"pointer",fontSize:13,marginBottom:10}}>Pratinjau insight dan pengendalian yang dipilih</summary>{[...review.insights,...review.controls,...review.practices].filter(x=>draft.selected[x.id]).map(x=><div key={x.id} style={{fontSize:13,lineHeight:1.5,margin:"10px 0",whiteSpace:"pre-wrap"}}><strong>{x.branch} · {x.title}</strong>{x.status&&<div style={muted}>{x.status}</div>}<div>{x.body}</div></div>)}{draft.custom.map(x=><div key={x.id} style={{fontSize:13,whiteSpace:"pre-wrap",margin:"10px 0"}}><strong>Insight auditor</strong><div>{x.body}</div></div>)}</details><label style={{display:"flex",gap:10,alignItems:"flex-start",fontSize:13,lineHeight:1.5,marginTop:12}}><input type="checkbox" disabled={generating} checked={draft.confirmed} onChange={e=>setDraft(d=>({...d,confirmed:e.target.checked}))}/>Saya telah meninjau cakupan, insight, kesimpulan, rekomendasi, dan informasi yang boleh dimasukkan ke laporan manajemen.</label><p style={muted}>{monthlyReviewErrors(draft)||"Review siap diekspor."}</p><button className="btn" disabled={generating||!!monthlyReviewErrors(draft)} onClick={onExport}>{generating?(progress||"Memproses…"):"Finalisasi & Export PPT"}</button></div></>}
-    {tab!=="preview"&&<div style={{display:"flex",justifyContent:"flex-end",marginTop:18}}><button className="btn" disabled={generating} onClick={()=>setTab(tabs[tabs.findIndex(t=>t[0]===tab)+1][0])}>Lanjutkan review →</button></div>}
-  </div></section>;
+
+  const pilih=daftarPilihan(review,draft);
+  const kurang=review.kelengkapan.filter(x=>x.kurang.length);
+  const semua=hitungBukti(review.photos);
+  const utama=hitungBukti(pilih.utama);
+  const lampiran=hitungBukti(pilih.lainnya);
+  const full=draft.format==="complete";
+  const tanda=monthlyReviewErrors(draft);
+  const blocks=[
+    ["Temuan signifikan",pilih.penting.map(x=>({...x,body:x.note,status:x.cat}))],
+    ["Analisis toko dan insight",[...pilih.insight,...draft.custom.map(x=>({...x,title:"Insight auditor"}))]],
+    ["Evaluasi pengendalian",pilih.kontrol],["Praktik positif",pilih.praktik]
+  ];
+  const statusFoto=draft.showPhotos ? utama+" bukti utama · "+lampiran+" di lampiran" : "Dokumentasi dinonaktifkan";
+  return <section ref={top} className="kla-monthly" style={{padding:"0 16px 32px",maxWidth:1040,margin:"0 auto",overflowWrap:"anywhere"}}>
+    <style>{`.kla-monthly .input{box-sizing:border-box;max-width:100%}.kla-monthly summary{cursor:pointer}.kla-monthly table{min-width:480px}
+      .kla-monthly button{white-space:normal}.kla-monthly h3{font-size:15px}.kla-monthly textarea{min-height:80px}`}</style>
+    <Tahapan aktif={akhir?3:2}/>
+    <div style={{...gayaBaris,justifyContent:"space-between",marginBottom:14}}>
+      <div><strong style={{fontSize:18}}>{periodeLabel(review.period)}</strong>
+        <div style={muted}>{review.scope.length} dari {review.master} cabang dipilih · Laporan {full?"lengkap":"manajemen"}</div>
+      </div>
+      <div style={gayaBaris}>
+        <button className="btn-ghost" disabled={generating} onClick={akhir?()=>pindah(false):onBack}>← {akhir?"Review hasil":"Persiapan"}</button>
+        {onSave&&<button className="btn-ghost" disabled={generating} onClick={onSave}>Simpan draf</button>}
+        {!akhir&&<button className="btn" disabled={generating} onClick={()=>pindah(true)}>Lanjut ke finalisasi →</button>}
+      </div>
+    </div>
+    {notice&&<div role="status" style={{...muted,padding:10,marginBottom:12,background:"var(--surface-alt)",borderRadius:8}}>{notice}</div>}
+    {review.perubahan&&<p role="alert" style={{...muted,color:"var(--warning-text)"}}>{review.perubahan}</p>}
+    {!akhir?<><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,155px),1fr))",gap:10}}>
+      {[["SOP tercatat",review.performance.filter(x=>x.sop!=null).length+"/"+review.scope.length],
+        ["Kepatuhan gabungan",reviewPct(review.kepatuhan)],["Kesehatan stok",reportPct(reportAvg(review.performance.map(x=>x.kes)))],
+        ["Baris selisih stok",review.performance.some(x=>x.stock?.total)?review.performance.reduce((a,x)=>a+(x.stock?.lines||0),0):"—"],
+        ["Analisis dikonfirmasi",review.confirmedCount+"/"+review.scope.length]].map(([l,v])=>
+        <div key={l} style={gayaPanel}><div style={muted}>{l}</div><strong style={{fontSize:22}}>{v}</strong></div>)}
+    </div>
+    <Lipatan judul="Kelengkapan sumber" info={kurang.length?kurang.length+" sumber perlu diperiksa":"Semua sumber tersedia"} awal={kurang.length>0||!!review.warnings.length}>
+      {review.warnings.map((w,i)=><div key={i} style={{...muted,color:"var(--warning-text)"}}>{w}</div>)}
+      <p style={muted}>Kelengkapan dihitung dari cabang terpilih. Data kosong atau belum dinilai tidak berarti bebas temuan. Kamu tetap bisa melanjutkan.</p>
+      {review.kelengkapan.map(x=><div key={x.nama} style={{...gayaBaris,padding:"6px 0",borderTop:"1px solid var(--border)",fontSize:13}}>
+        <span style={{flex:"1 1 165px"}}>{x.nama}</span><b>{review.scope.length-x.kurang.length}/{review.scope.length}</b>
+        <span style={{...muted,flex:"2 1 185px",color:x.kurang.length?"var(--warning-text)":"var(--text-secondary)"}}>{x.kurang.join(", ")||"Tersedia"}</span>
+      </div>)}
+      <details><summary style={muted}>Cabang terpilih</summary><p style={muted}>{review.scope.join(", ")}</p></details>
+    </Lipatan>
+    <Lipatan judul="Kinerja audit dan KPI" info={draft.showTrend?"Tren 6 bulan aktif":"Tren nonaktif"}>
+      <p style={muted}>KPI mengikuti catatan auditor per periode. Cakupan SOP dan jumlah cabang yang dipilih tidak menggantikan realisasi kunjungan.</p>
+      {review.tables.slice(0,10).map(dataTable)}{dataTable(review.lastAuditTable)}
+    </Lipatan>
+    <Lipatan judul="Temuan dan risiko" info={pilih.penting.length+" dipilih · "+review.patterns.length+" pola berulang"}>
+      <h3>Temuan signifikan pilihan auditor</h3><p style={muted}>Frekuensi bukan materialitas. Pilih temuan yang layak mendapat perhatian manajemen; detail semua temuan tetap tersedia pada laporan lengkap.</p>{review.significant.map(f=><label key={f.id} style={{...panel,display:"block",padding:10,marginBottom:6}}><input type="checkbox" disabled={generating} checked={!!draft.significantSelected[f.id]} onChange={e=>update(d=>({...d,significantSelected:{...d.significantSelected,[f.id]:e.target.checked}}))}/> <b>{f.branch} · {f.title}</b>{f.note&&<div style={muted}>{f.note}</div>}</label>)}<h3>Temuan dominan</h3><p style={muted}>Jumlah cabang dengan temuan SOP/Inventaris yang tercatat pada audit terpilih. Tidak dijumlahkan sebagai kerugian.</p>{table(review.findings,false)}<h3>Temuan berulang</h3><p style={muted}>{review.previous?`${review.notRepeated} dari ${review.previous} temuan sebelumnya tidak ditemukan kembali pada sumber yang dapat dibandingkan.`:"Belum tersedia temuan pembanding sebelumnya yang memadai."} Pengulangan dihitung dari audit yang dapat dibandingkan, bukan bulan kalender berturut-turut.</p>{table(review.patterns,true)}<details style={{marginTop:14}}><summary>Riwayat per cabang</summary>{review.comparisonRows.map(x=><div key={x.branch.id} style={{...panel,marginTop:8}}><strong>{x.branch.name}</strong><div style={muted}>Pembanding: {x.prevPeriod||"Belum ada"} · Berulang: {x.berulang.length} · Tidak ditemukan kembali: {x.diperbaiki.length}</div>{x.berulang.map((f,i)=><div key={i} style={{fontSize:13,marginTop:5}}>{f.text} · {f.streak} audit</div>)}</div>)}</details>
+      {review.tables.slice(10).filter(x=>x.title==="Branch Risk Mapping"||x.title==="Recurring Findings").map(dataTable)}
+    </Lipatan>
+    <Lipatan judul="Analisis toko dan insight wawancara" info={pilih.insight.length+draft.custom.length+" dipilih"}>
+      <p style={muted}>Pilih hasil analisis dan ringkasan anonim yang boleh dibagikan. Jawaban mentah tidak diambil dari formulir wawancara.</p><div style={{display:"grid",gap:9}}>{selection(review.insights,"Belum ada insight terkonfirmasi yang tersedia.")}</div><h3>Insight tambahan auditor</h3>{draft.custom.map(x=><div key={x.id} style={{...panel,marginBottom:8}}><textarea className="input" style={textArea} rows={3} value={x.body} disabled={generating} placeholder="Insight dan dasar buktinya" onChange={e=>update(d=>({...d,custom:d.custom.map(y=>y.id===x.id?{...y,body:e.target.value}:y)}))}/><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:d.custom.filter(y=>y.id!==x.id)}))}>Hapus</button></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,custom:[...d.custom,{id:newId(),body:""}]}))}>+ Tambah insight</button>
+    </Lipatan>
+    {!!(review.controls.length+review.practices.length)&&<Lipatan judul="Pengendalian dan praktik positif" info={pilih.kontrol.length+pilih.praktik.length+" dipilih"}>
+      <h3>Evaluasi Pengendalian Internal</h3><p style={muted}>Diambil dari analisis cabang terkonfirmasi terbaru. Pilih hasil yang layak dilaporkan; status belum diuji tetap ditampilkan sebagai belum diuji.</p><div style={{display:"grid",gap:9}}>{selection(review.controls,"Belum ada evaluasi pengendalian lengkap pada analisis terkonfirmasi.")}</div><h3>Best Practice</h3><p style={muted}>Hanya praktik tervalidasi pada lingkup uji yang dipilih otomatis. Indikasi awal boleh ditinjau tetapi tidak dianggap terbukti.</p><div style={{display:"grid",gap:9}}>{selection(review.practices,"Belum ada praktik kerja lengkap pada analisis terkonfirmasi.")}</div>
+    </Lipatan>}
+    {draft.showPhotos&&<Lipatan judul="Dokumentasi foto" info={statusFoto}>
+      <h3>Dokumentasi foto</h3><p style={muted}>{full?"Dokumentasi yang tidak dipilih tetap masuk lampiran.":"Hanya dokumentasi terpilih yang masuk PPT manajemen."} {statusFoto}.</p><label>Foto per slide <select className="input" value={draft.photoPerSlide} onChange={e=>update(d=>({...d,photoPerSlide:Number(e.target.value)}))} disabled={generating}>{[1,2,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>{review.photos.map(f=><div key={f.id} style={{...panel,marginTop:10}}><label><input type="checkbox" checked={!!draft.photoSelected[f.id]} disabled={generating} onChange={e=>update(d=>({...d,photoSelected:{...d.photoSelected,[f.id]:e.target.checked}}))}/> <strong>{f.branch} · {f.title}</strong> ({f.media.length} bukti)</label><p style={muted}>{f.note}</p><div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{f.media.map((m,i)=>m.type==="video"?<a key={i} href={m.url} target="_blank" rel="noreferrer">Video {i+1}</a>:<img key={i} src={m.url} alt={`Bukti ${i+1}`} loading="lazy" style={{width:112,height:84,objectFit:"contain",background:"var(--surface-alt)"}}/>)}</div></div>)}{!review.photos.length&&<p style={muted}>Belum ada dokumentasi pada data audit terpilih.</p>}
+    </Lipatan>}
+    <div style={{...gayaBaris,marginTop:16,justifyContent:"space-between"}}>
+      <span style={muted}>Data dimuat saat persiapan. Ulangi persiapan jika sumber berubah.</span>
+      <button className="btn" disabled={generating} onClick={()=>pindah(true)}>Lanjut ke finalisasi →</button>
+    </div>
+    </>:<>
+      <div style={panel}>
+        <p style={muted}>Periksa draf otomatis dan sesuaikan dengan bukti. Ringkasan menyajikan angka utama. Kesimpulan menjelaskan makna dan batas pemeriksaan.</p>
+        <h3>Executive Summary</h3><textarea className="input" style={textArea} rows={5} value={draft.summary} disabled={generating} onChange={e=>update(d=>({...d,summary:e.target.value}))}/><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><h3>Kesimpulan audit</h3><button className="btn-ghost" disabled={generating} onClick={()=>{if(window.confirm("Kembalikan kesimpulan dan rekomendasi ke draf otomatis?"))update(d=>({...d,conclusion:review.initial.conclusion,actions:review.initial.actions}));}}>Kembalikan draf otomatis</button></div><textarea className="input" style={textArea} rows={6} value={draft.conclusion} disabled={generating} onChange={e=>update(d=>({...d,conclusion:e.target.value}))}/><h3>Rekomendasi audit</h3>{draft.actions.map((x,i)=><div key={x.id} style={{...panel,marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}><strong>Rekomendasi {i+1}</strong><button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:d.actions.filter(y=>y.id!==x.id)}))}>Hapus</button></div><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,230px),1fr))",gap:9,marginTop:9}}>{[["title","Judul"],["body","Usulan perbaikan"],["pic","Divisi / PIC usulan"],["target","Target perbaikan (opsional)"]].map(([key,label])=><label key={key} style={muted}>{label}{key==="body"?<textarea className="input" style={textArea} rows={3} value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>:<input className="input" value={x[key]} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,[key]:e.target.value}:y)}))}/>}</label>)}<label style={muted}>Prioritas<select className="input" value={x.priority} disabled={generating} onChange={e=>update(d=>({...d,actions:d.actions.map(y=>y.id===x.id?{...y,priority:e.target.value}:y)}))}>{["Belum ditentukan","Tinggi","Sedang","Rendah"].map(v=><option key={v}>{v}</option>)}</select></label></div></div>)}<button className="btn-ghost" disabled={generating} onClick={()=>update(d=>({...d,actions:[...d.actions,{id:newId(),title:"",body:"",pic:"",target:"",priority:"Belum ditentukan"}]}))}>+ Tambah rekomendasi</button>
+      </div>
+      <Lipatan judul="Pengaturan laporan" info={statusFoto}>
+        <OpsiLaporan value={draft} disabled={generating} onChange={patch=>update(d=>({...d,...patch}))}/>
+      </Lipatan>
+      <div style={{...panel,marginTop:14}}>
+        <div style={{...gayaBaris,justifyContent:"space-between"}}>
+          <b>{full?"Laporan lengkap":"Laporan manajemen"} · {review.scope.length} cabang</b>
+          <button className="btn-ghost" aria-expanded={preview} onClick={()=>setPreview(v=>!v)}>{preview?"Tutup pratinjau":"Pratinjau laporan"}</button>
+        </div>
+        <p style={muted}>{pilih.penting.length} temuan pilihan · {pilih.insight.length+draft.custom.length} insight · {draft.actions.length} rekomendasi · {statusFoto}</p>
+        {kurang.length>0&&<p style={muted}>Sumber yang belum lengkap atau belum dinilai untuk sebagian cabang: {kurang.map(x=>x.nama).join(", ")}.</p>}
+        {draft.showPhotos&&!full&&semua>0&&!utama&&<p style={{...muted,color:"var(--warning-text)"}}>Belum ada dokumentasi yang dipilih. Kembali ke review untuk menyertakan foto.</p>}
+        {preview&&<div style={{fontSize:13,lineHeight:1.6,whiteSpace:"pre-wrap"}}>
+          <div style={{background:"#2b2051",color:"#fff",borderRadius:10,padding:20}}>
+            <strong style={{color:"#ffc251"}}>LAPORAN AUDIT BULANAN · {periodeLabel(review.period)}</strong>
+            <div>{review.scope.join(" · ")}</div>
+          </div>
+          <p style={muted}>Pratinjau isi dan urutan. Jumlah halaman menyesuaikan panjang teks dan dokumentasi di PowerPoint.</p>
+          <h3>Executive Summary</h3>{draft.summary}
+          {bagianUtama(review,draft).map(x=>x.tabel?<details key={x.tabel.title}><summary>{x.tabel.title}</summary>{dataTable(x.tabel)}</details>:
+            <details key={x.tren}><summary>{REPORT_TREND_TITLES[x.tren]}</summary>{dataTable(review.previewTrend[x.tren])}</details>)}
+          {pilih.utama.length>0&&<div><h3>Dokumentasi pilihan</h3>{pilih.utama.map(f=><div key={f.id}>{f.branch} · {f.title} ({f.media.length} bukti)</div>)}</div>}
+          {blocks.filter(([,items])=>items.length).map(([title,items])=><div key={title}><h3>{title}</h3>{items.map(x=><div key={x.id} style={{marginBottom:10}}>
+            <b>{[x.branch,x.title].filter(Boolean).join(" · ")}</b><div style={muted}>{x.status}</div>{x.body}
+          </div>)}</div>)}
+          <h3>Kesimpulan audit</h3>{draft.conclusion}
+          <h3>Rekomendasi audit</h3>{draft.actions.map(x=><p key={x.id}><b>{x.title}</b><br/>{x.body}<br/>{[x.priority,x.pic,x.target].filter(Boolean).join(" · ")}</p>)}
+          {full&&<p>Lampiran audit · Detail pemeriksaan, analisis terkonfirmasi dan {lampiran} bukti tambahan.</p>}
+          <p>Penutup</p>
+        </div>}
+        <label style={{display:"flex",gap:10,fontSize:13,marginTop:16,alignItems:"flex-start"}}>
+          <input type="checkbox" checked={!!draft.confirmed} disabled={generating} onChange={e=>setDraft(d=>({...d,confirmed:e.target.checked}))}/>
+          Saya telah memeriksa cakupan, bukti, isi laporan, dan informasi yang boleh dibagikan kepada manajemen.
+        </label>
+        <p style={muted}>{tanda||"Laporan siap diekspor."}</p>
+        <div style={{...gayaBaris,justifyContent:"flex-end"}}>
+          {onSave&&<button className="btn-ghost" disabled={generating} onClick={onSave}>Simpan draf</button>}
+          <button className="btn" disabled={generating||!!tanda} onClick={onExport}>{generating?(progress||"Memproses…"):"Ekspor PPT"}</button>
+        </div>
+        {notice&&<div style={muted}>{notice}</div>}
+      </div>
+    </>}
+  </section>;
 }
-
-
 export default function LaporanBulanan({ profile, riskSnapshot }) {
   // Remount on a change of effective account/role; no review draft crosses account boundaries.
   return <LaporanBulananWorkspace key={`${profile?.id||""}|${profile?.role||""}|${profile?.roleAsli||""}|${!!profile?.liatSebagai}`} profile={profile} riskSnapshot={riskSnapshot}/>;
@@ -492,19 +724,73 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
   const [reviewData, setReviewData] = useState(null);
   const [reviewDraft, setReviewDraft] = useState(null);
   const runExportRef = useRef(null);
-  function clearReview() { runExportRef.current=null; setReviewData(null); setReviewDraft(null); setDone(false); }
+  const [opsi,setOpsi]=useState(pengaturanAwal);
+  const [notice,setNotice]=useState("");
+  const [tersedia,setTersedia]=useState([]);
+  const berubah=useRef(false);
+  const prefix=ruangDraf(profile,period);
+  const drafPeriode=tersedia.filter(item=>prefix && item.key.startsWith(prefix));
+  useEffect(()=>{setTersedia(daftarDraf(prefix));},[prefix]);
+  useEffect(()=>{
+    const cek=e=>{if(prefix && berubah.current){e.preventDefault();e.returnValue="";}};
+    window.addEventListener("beforeunload",cek);
+    return ()=>window.removeEventListener("beforeunload",cek);
+  },[prefix]);
+  function ubahDraf(fn) {
+    if(generating)return;
+    berubah.current=true;
+    setReviewDraft(fn);setNotice("");setDone(false);setError(null);
+  }
+  function simpanLokal() {
+    if(!prefix||!reviewData||!reviewDraft||generating)return;
+    try {
+      const {summary,conclusion,actions,custom,selected,photoSelected,significantSelected,format,showTrend,showPhotos,photoPerSlide}=reviewDraft;
+      const draft={summary,conclusion,actions,custom,selected,photoSelected,significantSelected,format,showTrend,showPhotos,photoPerSlide};
+      const key=reviewData.draftKey;
+      const lama=window.localStorage.getItem(key);
+      if(lama && JSON.parse(lama).time!==runExportRef.current?.waktuDraf &&
+         !window.confirm("Draf lain dengan cakupan yang sama sudah tersimpan. Ganti isinya dengan perubahan saat ini?"))return;
+      const stamp=Date.now();
+      window.localStorage.setItem(key,JSON.stringify({draft,ids:reviewData.ids,choices:reviewData.choices,penanda:reviewData.penanda,time:stamp}));
+      if(runExportRef.current)runExportRef.current.waktuDraf=stamp;
+      setTersedia(daftarDraf(prefix));berubah.current=false;
+      setNotice("Draf tersimpan di browser ini pada "+new Date(stamp).toLocaleTimeString("id-ID")+". Lanjutkan dari Persiapan pada periode yang sama.");
+    } catch {
+      setNotice("Draf gagal disimpan. Periksa izin atau ruang penyimpanan browser. Jangan tutup halaman sebelum menyalin perubahan.");
+    }
+  }
+  function clearReview() {
+    runExportRef.current=null;setReviewData(null);setReviewDraft(null);setDone(false);setNotice("");
+    berubah.current=false;
+  }
   function backToSelection() {
     if(generating)return;
-    if(reviewData&&!window.confirm("Kembali ke pilihan laporan? Perubahan draf review dalam sesi ini akan dilepas."))return;
-    clearReview(); setError(null);
+    if(berubah.current&&!window.confirm("Kembali dan abaikan perubahan draf yang belum disimpan?"))return;
+    if(reviewDraft){
+      const {format,showTrend,showPhotos,photoPerSlide}=reviewDraft;
+      setOpsi({format,showTrend,showPhotos,photoPerSlide});
+    }
+    clearReview();setMultiAuditChoices({});setError(null);
+  }
+  function bukaLokal(item) {
+    const cabang=item.ids.map(id=>allBranches.find(b=>String(b.id)===String(id)));
+    if(cabang.some(b=>!b)){setError("Sebagian cabang draf sudah tidak tersedia untuk akun ini.");return;}
+    const ids=cabang.map(b=>b.id);
+    setSelectedBranchIds(ids);setMultiAuditChoices(item.choices);
+    setShowPicker(false);setPendingMultiAudit([]);
+    generate(item.choices,item,ids);
   }
   async function exportReviewed() {
     if(generating||!runExportRef.current||!reviewDraft)return;
     const invalid=monthlyReviewErrors(reviewDraft);
     if(invalid){setError(invalid);return;}
     setGenerating(true);setDone(false);setError(null);
-    try { await runExportRef.current(reviewDraft); setDone(true); }
-    catch(err){setError("Gagal membuat laporan: "+err.message);}
+    try {
+      await runExportRef.current(reviewDraft);
+      setDone(true);
+      setNotice("PPT selesai dibuat. Periksa unduhan di browser."+(prefix && berubah.current ? " Gunakan Simpan draf untuk menyimpan perubahan di browser." : ""));
+    }
+    catch(err){setError("Gagal membuat laporan: "+err.message);setNotice("Gagal membuat laporan: "+err.message);}
     finally{setGenerating(false);setProgress("");}
   }
 
@@ -526,7 +812,7 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
     setError(null);
   }
 
-  async function generate(choicesOverride) {
+  async function generate(choicesOverride,pemulihanDipilih=null,daftarCabang=selectedBranchIds) {
     if(generating)return;
     clearReview();
     const choices = choicesOverride || multiAuditChoices;
@@ -589,9 +875,8 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
 
       const allBr = sortBranches(brRes.data || []);
       if (!allBr.length) throw new Error("Belum ada data cabang.");
-      const branches = (!selectedBranchIds || selectedBranchIds.length === 0 || selectedBranchIds.length === allBr.length)
-        ? allBr
-        : allBr.filter((b) => selectedBranchIds.includes(b.id));
+      const branches=(!daftarCabang || !daftarCabang.length) ? allBr : allBr.filter(b=>daftarCabang.includes(b.id));
+      if(daftarCabang?.length && branches.length!==daftarCabang.length) throw Error("Pilihan cabang berubah. Periksa kembali cakupan laporan.");
       if (!branches.length) throw new Error("Pilih minimal 1 cabang dulu.");
       const selectedBranchIdSet = new Set(branches.map((b) => b.id));
 
@@ -763,6 +1048,10 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
       });
 
       if (needsChoice.length) {
+        if(pemulihanDipilih) {
+           setMultiAuditChoices({});
+          throw Error("Pilihan audit ganda berubah. Periksa tanggal audit dan muat kembali sebagai laporan baru.");
+        }
         setPendingMultiAudit(needsChoice);
         setShowPicker(true);
         setGenerating(false);
@@ -954,12 +1243,14 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
       review.tables=reportTables(review);
       review.photos=rows.flatMap(r=>[...r.findings.map((f,i)=>({id:`${r.branch.id}:${i}`,branch:r.branch.name,title:f.text,note:f.note,media:(f.media||[]).filter(m=>m?.url)})).filter(f=>f.media.length),...(display[r.branch.id]?.evidence||[]).map(f=>({...f,branch:r.branch.name}))]);
       review.significant=rows.flatMap(r=>r.findings.map((f,i)=>({id:`${r.branch.id}:${i}`,branch:r.branch.name,title:f.text,note:f.note,cat:f.cat})));
-      review.initial={...review.initial,format:"complete",photoSelected:{},significantSelected:{},photoPerSlide:2,showTrend:true,summary:[`${review.performance.filter(x=>x.sop!=null).length} dari ${allBr.length} cabang master memiliki SOP tercatat; cakupan pilihan ${branches.length} cabang.`,review.previous?`${review.notRepeated} dari ${review.previous} temuan sebelumnya tidak muncul kembali pada sumber sebanding.`:"Pembanding temuan belum tersedia.",review.patterns.length?`Perhatian: ${review.patterns[0].text} (${review.patterns[0].branches.length} cabang; hingga ${review.patterns[0].streak} audit).`:"Belum ada pola pengulangan yang teridentifikasi.",`${review.performance.filter(x=>x.cash!=null&&x.cash<0).length} cabang saldo kas negatif; ${review.performance.filter(x=>x.display.unit_dinilai>x.display.unit_dalam_batas).length} cabang memiliki unit display melewati batas usia pada data dinilai.`,"Fokus tindak lanjut: evaluasi pengendalian atas temuan berulang dan verifikasi kondisi pada audit berikutnya."].join("\n\n"),confirmed:false};
+      review.initial={...review.initial,photoSelected:{},significantSelected:{}};
       // Condensed, auditor-editable executive summary; preserve detailed analysis selection.
       review.insights=review.insights.map(x=>({...x,selected:x.id.endsWith(":analysis")||x.selected}));
       review.insights.forEach(x=>{if(x.id.endsWith(":analysis"))review.initial.selected[x.id]=true;});
       const displayErrors=review.performance.filter(x=>x.display.error).map(x=>x.name+": "+x.display.error);
       review.warnings=displayErrors;
+      const parsial=review.performance.filter(x=>x.svc.status?.includes("(parsial)")).map(x=>x.name);
+      if(parsial.length)review.warnings.push("Service Ratio tersedia untuk sebagian kategori di "+parsial.join(", ")+".");
       if(review.performance.some(x=>x.kep!=null&&!x.kepComplete))review.warnings.push("Indeks kepatuhan gabungan memiliki sumber tidak lengkap; angka existing tidak diubah.");
       if(!risk.some(x=>x.count))review.warnings.push("Risk Assessment terkonfirmasi untuk sesi/periode ini belum tersedia.");
       const samePair=(label,getNow,getPrev,decimals=1)=>{const paired=rows.map(r=>[getNow(r),getPrev(r)]).filter(x=>x.every(Number.isFinite));return [label,paired.length,reportPct(reportAvg(paired.map(x=>x[1])),decimals),reportPct(reportAvg(paired.map(x=>x[0])),decimals)];};
@@ -971,13 +1262,59 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
         add("Kesehatan stok",r.kesCurDetail?.cabangBaru?null:r.kesPct,kesTrendRes.data||[],e=>Number(e.data.kesehatan_pct),e=>auditValid(e)&&!e.data?.cabang_baru&&e.data?.kesehatan_pct!=null&&Number.isFinite(Number(e.data.kesehatan_pct)));
       }
       review.lastAuditTable={title:"Audit terakhir cabang yang sama",note:"Pembanding SOP hingga 12 bulan sebelumnya; stok hingga 5 bulan sebelumnya sesuai riwayat yang dimuat. Tidak ada baris = belum ditemukan pembanding valid.",headers:["Cabang","Indikator","Pembanding","Sebelumnya","Saat ini"],rows:lastAuditRows};
+      const trendInputs={
+        "Audit SOP & Kepatuhan": {series:[{name:"Kepatuhan gabungan",values:kepatuhanTrend}],decimals:1,note:"Indeks gabungan existing; sumber tidak lengkap dapat memengaruhi interpretasi."},
+        "Persediaan & Stock Opname": {series:[{name:"Kesehatan stok",values:kesTrend}],decimals:1,note:"Rata-rata kesehatan stok cabang dengan data valid pada periode terkait."},
+        "Service Ratio": {series:[{name:"Laptop",values:svcLaptopTrend},{name:"Aksesoris",values:svcAksesorisTrend}],decimals:2,note:"Laptop dan Aksesoris ditampilkan terpisah. Data lama gabungan dan penyebut tidak valid tidak dicampurkan."},
+        "Audit Kas Kecil": {series:[{name:"Posisi kas kecil",values:keuTrend}],decimals:1,note:"Rata-rata posisi kas sesuai rumus existing; bukan ukuran selisih fisik kas."},
+      };
+      review.kelengkapan=kelengkapan(review,analisisByBranch);
+      review.kepatuhan=kepatuhanAvg;
+      review.ids=branches.map(b=>b.id);
+      review.choices={...choices};
+      review.draftKey=kunciDraf(prefix,review.ids,review.choices);
+      review.previewTrend=Object.fromEntries(Object.entries(trendInputs).map(([k,t])=>[k,{
+        title:REPORT_TREND_TITLES[k],note:t.note,headers:["Bulan",...t.series.map(s=>s.name)],
+        rows:trendPeriods.map((p,i)=>[periodeLabel(p),...t.series.map(s=>reportPct(s.values[i],t.decimals))])
+      }]));
+      const nSop=review.performance.filter(x=>x.sop!=null).length;
+      const nStock=review.performance.filter(x=>x.stock?.total);
+      const nMissing=review.kelengkapan.filter(x=>x.kurang.length);
+      review.initial.summary=[
+        `Laporan mencakup ${branches.length} dari ${allBr.length} cabang. Data SOP tersedia untuk ${nSop} cabang terpilih.`,
+        nStock.length ? `Dari ${nStock.length} cabang dengan data stock opname, ${nStock.filter(x=>x.stock.lines>0).length} mencatat selisih.` : "Data stock opname belum tersedia.",
+        review.patterns.length ? `Temuan berulang di ${review.patterns[0].branches.length} cabang: ${review.patterns[0].text}.` :
+          review.previous ? "Tidak ada pengulangan pada temuan yang dapat dibandingkan." : "Belum ada pembanding temuan yang memadai.",
+        nMissing.length ? `Data belum lengkap atau belum dinilai di sebagian cabang untuk ${nMissing.map(x=>x.nama).join(", ")}.` : ""
+      ].filter(Boolean).join("\n\n");
+      review.initial={...review.initial,...opsi,confirmed:false};
+      if(!nSop && !review.performance.some(x=>x.invTotal!=null||x.kes!=null||x.cash!=null||x.stock?.total||
+          x.display.skor_display!=null||[x.svc.l,x.svc.a,x.svc.legacy].some(Number.isFinite))) {
+        review.initial.conclusion="Data pemeriksaan pada cakupan ini belum memadai untuk menilai kondisi cabang.";
+        review.initial.actions=[{id:"rec-data",title:"Kelengkapan sumber",body:"Periksa kembali periode, cabang, dan ketersediaan hasil audit sebelum menarik kesimpulan.",pic:"Auditor",target:"",priority:"Belum ditentukan"}];
+      }
+      // Perubahan urutan entri, temuan, atau bukti perlu ditinjau ulang.
+      const {initial,draftKey,...sumber}=review;
+      review.penanda=await penandaSumber(sumber,[rows.map(x=>[x.branch.id,x.sopCur?.id,x.invCur?.id]),selectedBA,
+        branches.map(b=>analisisByBranch[b.id]?.find(e=>e.data?.dikonfirmasi)?.data),initial.summary,initial.conclusion]);
+      let mulai=initial;
+      if(pemulihanDipilih){
+        if(!prefix || pemulihanDipilih.key!==draftKey)throw Error("Cakupan atau pilihan audit berubah. Muat sebagai laporan baru.");
+        const hasil=pulihkanDraf(review,pemulihanDipilih);
+        mulai=hasil.isi;
+        if(!hasil.sama){
+          review.perubahan="Sumber berubah atau belum dapat dicocokkan. Teks draf lama dipulihkan. Periksa kembali angka dan pilih ulang temuan, insight, serta dokumentasi sebelum konfirmasi.";
+          berubah.current=true;
+        }
+        setNotice("Draf dibuka. Tinjau dan konfirmasikan kembali sebelum ekspor.");
+      }
       // Export retains the prepared data and the audit choices; it never re-queries during finalization.
       runExportRef.current = async (reviewed) => {
       // Pre-convert gambar temuan ke data URL JPEG yang aman agar tidak merusak XML PPTX
       setProgress("Menyiapkan gambar temuan\u2026");
       const dataUrlCache = new Map();
       const allMediaUrls = new Set();
-      review.photos.filter(f=>reviewed.format==="complete"||reviewed.photoSelected[f.id]).forEach((f) => {
+      mediaLaporan(review,reviewed).forEach((f) => {
           (f.media || []).forEach((m) => {
             if (m && m.type !== "video" && m.url) allMediaUrls.add(m.url);
           });
@@ -1107,7 +1444,7 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
           q.values.forEach((v,i)=>{if(v===null)return;const xx=px(i),yy=py(v);s.addShape(pptx.ShapeType.ellipse,{x:xx-0.035,y:yy-0.035,w:0.07,h:0.07,fill:{color},line:{color:"FFFFFF",width:0.8}});const other=data[1-k]?.values[i];const close=other!=null&&Math.abs(py(other)-yy)<(large ? .34 : .22);const below=close&&k===1;text(fmt(v),xx-(large ? .48 : .33),below?yy+0.06:yy-(large ? .28 : .19),large ? .96 : .66,large ? .24 : .16,large?11:7.5,color,true);});
         });
         const missing=trendPeriods.some((_,i)=>data.some(q=>q.values[i]===null));
-        
+
         if(data.length>1){text("● "+data[0].name,x+0.15,y+h-(large ? .30 : .17),w*0.24,large ? .24 : .15,large?10:7,colors[0]);text("● "+data[1].name,x+w*0.26,y+h-(large ? .30 : .17),w*0.27,large ? .24 : .15,large?10:7,colors[1]);}
         if(!values.length)text("Belum ada data historis yang dapat dinilai",x+.8,y+h*.46,w-1.6,.35,large?14:10,"77738A",true);
         else if(missing)text("Kosong = belum ada data",x+w*0.54,y+h-(large ? .30 : .17),w*0.44,large ? .24 : .15,large?10:7,"77738A");
@@ -1174,30 +1511,23 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
         const pages=[];for(let i=0;i<expanded.length;i+=6)pages.push(expanded.slice(i,i+6));if(!pages.length)pages.push([t.headers.map((_,i)=>i?"":"Belum ada data")]);
         pages.forEach((page,i)=>{const s=reportBase(t.title+(pages.length>1?` · ${i+1}/${pages.length}`:""),t.note);const head=t.headers.map(h=>({text:h,options:{fill:{color:PURPLE},color:WHITE,bold:true}}));const body=page.map((row,j)=>row.map(v=>({text:String(v),options:{fill:{color:j%2?"F0EDF6":WHITE}}})));s.addTable([head,...body],{x:.48,y:2.12,w:width,colW:widths,fontFace:"Arial",fontSize:11.5,color:"333333",border:{type:"solid",color:"E1DDEA",pt:.5},margin:[5,5,5,5],rowH:.64,autoPage:false, valign:"mid"});});
       }
-      const photos=review.photos.filter(f=>reviewed.format==="complete"||reviewed.photoSelected[f.id]);
+      const photos=mediaLaporan(review,reviewed);
       // Abort rather than silently omit any requested documentation.
       const needed=photos.flatMap(f=>f.media.filter(m=>m.type!=="video"));
       if(needed.some(m=>!dataUrlCache.get(m.url)))throw Error("Sebagian foto tidak dapat dimuat. Periksa koneksi/izin bukti foto, lalu ulangi export. Tidak ada foto yang dibuang diam-diam.");
       function renderPhotos(items,tag){for(const f of items){const count=reviewed.photoPerSlide||2;for(let i=0;i<f.media.length;i+=count){const s=reportBase(f.branch+" — "+f.title,`${tag} | Bukti ${i+1}–${Math.min(i+count,f.media.length)} dari ${f.media.length}`,"DOKUMENTASI FOTO");const batch=f.media.slice(i,i+count),cols=count===1?1:2,lines=count===4?2:1;const cw=12.0/cols,ch=3.5/lines;batch.forEach((m,j)=>{const x=.62+j%cols*cw,y=2.02+Math.floor(j/cols)*ch;if(m.type==="video")s.addText("Buka video bukti",{x,y,w:cw-.15,h:ch-.12,color:PURPLE,align:"center",hyperlink:{url:m.url}});else{const img=dataUrlCache.get(m.url),scale=Math.min((cw-.15)/img.width,(ch-.12)/img.height),w=img.width*scale,h=img.height*scale;s.addImage({data:img.data,x:x+(cw-.15-w)/2,y:y+(ch-.12-h)/2,w,h});}});s.addText(f.note||"Tidak ada catatan tambahan.",{x:.62,y:5.63,w:12.0,h:1.05,fontSize:12,color:"333333",margin:0,fit:"shrink",valign:"top"});}}}
       // Executive summary and coverage cards, followed by compact performance tables.
       {
-        const s=reportBase("Executive Summary","Hasil pemeriksaan periode terpilih · cakupan terhadap master cabang saat ini");
-        const cards=[["SOP tercatat",`${review.performance.filter(x=>x.sop!=null).length}/${review.master}`],["KPI tercatat",review.kpi.length===1?reviewPct(review.kpi[0].total):`${review.kpi.length} auditor`],["Kesehatan stok",reportPct(reportAvg(review.performance.map(x=>x.kes)))],["Kepatuhan gabungan",reportPct(kepatuhanAvg)]];
+        const s=reportBase("Executive Summary","Hasil pemeriksaan periode terpilih · cakupan terhadap cabang yang dipilih");
+        const cards=[["SOP tercatat",`${review.performance.filter(x=>x.sop!=null).length}/${review.scope.length}`],["KPI tercatat",review.kpi.length===1?reviewPct(review.kpi[0].total):`${review.kpi.length} auditor`],["Kesehatan stok",reportPct(reportAvg(review.performance.map(x=>x.kes)))],["Kepatuhan gabungan",reportPct(kepatuhanAvg)]];
         cards.forEach(([l,v],i)=>{const x=.48+i*3.11;s.addShape(pptx.ShapeType.rect,{x,y:2.03,w:2.98,h:1.03,fill:{color:WHITE},line:{color:"E1DDEA"}});s.addText(v,{x:x+.12,y:2.13,w:2.72,h:.5,fontSize:27,bold:true,color:PURPLE,margin:0});s.addText(l,{x:x+.12,y:2.69,w:2.72,h:.25,fontSize:11,color:GREY,margin:0});});
         s.addText(reviewed.summary,{x:.55,y:3.22,w:12.08,h:3.4,fontSize:16,color:"333333",margin:0,fit:"shrink",valign:"top"});
       }
-      // One readable chart slide immediately after its corresponding performance table.
-      const trendInputs={
-        "Audit SOP & Kepatuhan": {series:[{name:"Kepatuhan gabungan",values:kepatuhanTrend}],decimals:1,note:"Indeks gabungan existing; sumber tidak lengkap dapat memengaruhi interpretasi."},
-        "Persediaan & Stock Opname": {series:[{name:"Kesehatan stok",values:kesTrend}],decimals:1,note:"Rata-rata kesehatan stok cabang dengan data valid pada periode terkait."},
-        "Service Ratio": {series:[{name:"Laptop",values:svcLaptopTrend},{name:"Aksesoris",values:svcAksesorisTrend}],decimals:2,note:"Laptop dan Aksesoris ditampilkan terpisah. Data lama gabungan dan penyebut tidak valid tidak dicampurkan."},
-        "Audit Kas Kecil": {series:[{name:"Posisi kas kecil",values:keuTrend}],decimals:1,note:"Rata-rata posisi kas sesuai rumus existing; bukan ukuran selisih fisik kas."},
-      };
-      for(const table of review.tables){
-        reportTable(table);
-        const trend=trendInputs[table.title];
-        if(reviewed.showTrend===false||!trend)continue;
-        const s=reportBase(REPORT_TREND_TITLES[table.title],trend.note+" Cakupan cabang dapat berbeda setiap bulan.","AUDIT PERFORMANCE");
+
+      for(const bagian of bagianUtama(review,reviewed)){
+        if(bagian.tabel){reportTable(bagian.tabel);continue;}
+        const trend=trendInputs[bagian.tren];
+        const s=reportBase(REPORT_TREND_TITLES[bagian.tren],trend.note+" Cakupan cabang dapat berbeda setiap bulan.","AUDIT PERFORMANCE");
         drawTrend(s,.60,2.05,12.1,3.85,trend.series,trend.decimals);
         s.addText("Perbandingan hasil antarbulan bukan bukti perubahan pada cabang yang sama. Bulan tanpa data valid ditampilkan kosong, bukan 0%.",{x:.65,y:6.08,w:12,h:.58,fontSize:11,color:GREY,margin:0,fit:"shrink"});
       }
@@ -1231,6 +1561,9 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
           for(const b of blocks){
             // Title, qualifiers, and body all wrap; a very long entry continues on another slide.
             const lines=wrapReview([b.title,b.status,b.body].filter(Boolean).join("\n"));
+            // Geser blok yang masih muat utuh di halaman berikutnya.
+            const kapasitas=Math.floor((bottom-1.47-.18)/lineH);
+            if(slide && y>1.47 && Math.floor((bottom-y-.18)/lineH)<Math.min(kapasitas,lines.length)) next();
             let pos=0;
             while(pos<lines.length){
               if(!slide||Math.floor((bottom-y-.18)/lineH)<1)next();
@@ -1259,7 +1592,7 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
           section("LAMPIRAN | SELISIH BARANG",selectedBA.filter(valid).flatMap(ba=>[...ba.stock_opname_kat1||[],...ba.stock_opname_kat2||[]].filter(r=>r?.status==="Selisih").map(r=>({title:`${branches.find(b=>b.id===ba.branch_id)?.name||ba.branch_id} — ${r.nama||"Baris selisih"}`,body:[r.keterangan,(Array.isArray(r.barang)&&r.barang.length?r.barang:[r]).map(x=>[x.nama,x.kategori,x.qty!=null&&x.qty!==""?`Qty: ${x.qty}`:"",x.harga?`Harga: ${reportMoney(Number(x.harga))}`:""].filter(Boolean).join(" · ")).filter(Boolean).join("\n")].filter(Boolean).join("\n")}))));
           section("LAMPIRAN | TEMUAN AUDIT",rows.flatMap(r=>r.findings.map(f=>({title:`${r.branch.name} — ${f.text}`,status:f.cat,body:f.note||"Tidak ada catatan tambahan."}))));
           section("LAMPIRAN | RIWAYAT TEMUAN",review.comparisonRows.flatMap(r=>[...r.berulang.map(f=>({...f,label:`Berulang ×${f.streak}`})),...r.baru.map(f=>({...f,label:"Baru"})),...r.diperbaiki.map(f=>({...f,label:"Tidak ditemukan kembali"}))].map(f=>({title:`${r.branch.name} — ${f.text}`,status:f.label,body:`Pembanding ${r.prevPeriod||"—"} · ${f.note||""}`}))));
-          section("LAMPIRAN | ANALISIS TOKO",branches.flatMap(b=>{const e=(analisisByBranch[b.id]||[]).find(e=>e.data?.dikonfirmasi===true);if(!e)return [];const d=normalizeAnalisis(e.data);return [{title:b.name,status:d.keyakinan==="fakta"?"Kesimpulan berstatus fakta":"Kesimpulan berstatus dugaan",body:["Fakta audit: "+d.fakta.filter(f=>f.kepastian!=="dugaan").map(f=>f.isi).join("; "),d.pola&&"Pola: "+d.pola,...d.hipotesis.map(h=>`${h.teks} · ${h.status||"Belum diuji"} · ${h.bukti||""}`),d.kesimpulan&&"Kesimpulan: "+d.kesimpulan,...[d.rencana,...d.rencanaTambahan||[]].filter(Boolean).map(r=>[r.dipilih,r.pendamping,r.durasi,r.ukuran].filter(Boolean).join(" · ")),(d.belumDiketahui||[]).join("; ")].filter(Boolean).join("\n")}];}));
+          section("LAMPIRAN | ANALISIS TOKO",branches.flatMap(b=>{const e=(analisisByBranch[b.id]||[]).find(e=>e.data?.dikonfirmasi===true);if(!e)return [];const d=normalizeAnalisis(e.data);return [{title:b.name,status:d.keyakinan==="fakta"?"Kesimpulan berstatus fakta":"Kesimpulan berstatus dugaan",body:["Fakta audit: "+d.fakta.filter(f=>f.kepastian!=="dugaan").map(f=>f.isi).join("; "),d.pola&&"Pola: "+d.pola,...d.hipotesis.map(h=>`${h.teks} · ${reviewLabel(STATUS_HIPOTESIS,h.status||"belum")} · ${h.bukti||""}`),d.kesimpulan&&"Kesimpulan: "+d.kesimpulan,...[d.rencana,...d.rencanaTambahan||[]].filter(Boolean).map(r=>[r.dipilih,r.pendamping,r.durasi,r.ukuran].filter(Boolean).join(" · ")),(d.belumDiketahui||[]).join("; ")].filter(Boolean).join("\n")}];}));
           section("LAMPIRAN | PENGENDALIAN & PRAKTIK KERJA",[...review.controls,...review.practices].filter(x=>!reviewed.selected[x.id]).map(x=>({title:`${x.branch} — ${x.title}`,status:x.status,body:x.body})));
           renderPhotos(photos.filter(f=>!reviewed.photoSelected[f.id]),"Lampiran dokumentasi");
         }
@@ -1322,7 +1655,8 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
       setProgress("Menyimpan file\u2026");
       await saveStablePptx(pptx, `Laporan Audit ${periodeLabel(period)}.pptx`);
       }; // end deferred export
-      setReviewDraft(review.initial);
+      runExportRef.current.waktuDraf=pemulihanDipilih?.time;
+      setReviewDraft(mulai);
       setReviewData(review);
     } catch (err) {
       setError("Gagal menyiapkan review: " + err.message);
@@ -1336,15 +1670,32 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
     <div style={{ flex: 1 }}>
       <div style={{ background: "var(--surface)", padding: "18px 28px", borderBottom: "1px solid var(--border)" }}>
         <div className="display" style={{ fontSize: 20, fontWeight: 600 }}>Laporan Bulanan</div>
-        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Review hasil audit, konfirmasi kesimpulan, dan export laporan PPT</div>
+        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>Pilih cakupan, tinjau hasil audit, lalu ekspor ke PowerPoint.</div>
       </div>
 
-      <div style={{ padding: 24, maxWidth: reviewData ? 1440 : 560 }}>
+      <div style={{ padding: reviewData ? "10px 16px" : "16px", maxWidth: reviewData ? 1040 : 640, margin:"0 auto" }}>
         {reviewData && error && <div role="alert" style={{ background:"var(--danger-bg)",color:"var(--danger-text)",padding:12,borderRadius:8 }}>{error}</div>}
-        {reviewData && done && <div role="status" style={{background:"var(--success-bg)",color:"var(--success-text)",padding:12,borderRadius:8}}>Laporan berhasil dibuat & didownload.</div>}
+        {reviewData && done && <div role="status" style={{background:"var(--success-bg)",color:"var(--success-text)",padding:12,borderRadius:8}}>PPT selesai dibuat. Periksa unduhan di browser.</div>}
         {reviewData && generating && <div role="status" style={{color:"var(--text-secondary)"}}>{progress||"Memproses…"}</div>}
         {!reviewData && (
         <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 24 }}>
+          <Tahapan aktif={1}/>
+          {prefix && drafPeriode.length>0&&<details style={{marginBottom:16}}>
+            <summary style={{cursor:"pointer",fontSize:14,fontWeight:600}}>Lanjutkan draf di browser ini ({drafPeriode.length})</summary>
+            {drafPeriode.map(item=><div key={item.key} style={{...gayaPanel,marginTop:8}}>
+              <strong style={{fontSize:13}}>{new Date(item.time).toLocaleString("id-ID")} · {item.draft.format==="management"?"Manajemen":"Lengkap"}</strong>
+              <p style={gayaKecil}>{item.ids.map(id=>allBranches.find(b=>String(b.id)===String(id))?.name||"Cabang tidak tersedia").join(", ")}</p>
+              <div style={gayaBaris}>
+                <button className="btn" onClick={()=>bukaLokal(item)} disabled={generating||!allBranches.length}>Buka draf</button>
+                <button className="btn-ghost" disabled={generating} onClick={()=>{
+                  if(window.confirm("Hapus draf laporan ini dari browser? Data audit tetap tersimpan.")){
+                    try {window.localStorage.removeItem(item.key);setTersedia(daftarDraf(prefix));}
+                    catch {setError("Browser tidak mengizinkan penghapusan draf.");}
+                  }
+                }}>Hapus draf</button>
+              </div>
+            </div>)}
+          </details>}
           <label style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: "var(--text-secondary)", marginBottom: 6 }}>Periode Laporan</label>
           <div style={{ display: "flex", alignItems: "center", gap: 6, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 8, padding: "4px 6px", width: "fit-content", marginBottom: 20 }}>
             <button className="btn-ghost" disabled={generating} onClick={() => changePeriod(-1)} style={{ padding: "6px 10px" }}>{"<"}</button>
@@ -1369,13 +1720,15 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
             />
           </div>
 
+          <OpsiLaporan value={opsi} disabled={generating} onChange={x=>setOpsi(v=>({...v,...x}))}/>
+          {prefix&&<p style={gayaKecil}>Draf dapat disimpan di browser perangkat ini. Gunakan perangkat pribadi untuk menyimpan isi laporan.</p>}
           {error && <div style={{ background: "var(--danger-bg)", border: "1px solid rgba(248,113,113,0.35)", color: "var(--danger-text)", padding: "10px 14px", borderRadius: 8, fontSize: 13, marginBottom: 16 }}>{error}</div>}
-          {done && !generating && <div style={{ background: "var(--success-bg)", border: "1px solid rgba(26,158,110,0.35)", color: "var(--success-text)", padding: "10px 14px", borderRadius: 8, fontSize: 13, marginBottom: 16 }}>&#10003; Laporan berhasil dibuat & didownload.</div>}
+          {done && !generating && <div style={{ background: "var(--success-bg)", border: "1px solid rgba(26,158,110,0.35)", color: "var(--success-text)", padding: "10px 14px", borderRadius: 8, fontSize: 13, marginBottom: 16 }}>&#10003; PPT selesai dibuat. Periksa unduhan di browser.</div>}
 
           {showPicker ? (
             <div>
               <div style={{ background: "var(--warning-bg, #fdf6e3)", border: "1px solid rgba(176,114,18,0.35)", color: "var(--warning-text, #b07212)", padding: "10px 14px", borderRadius: 8, fontSize: 13, marginBottom: 14 }}>
-                {pendingMultiAudit.length} cabang punya lebih dari 1 audit bulan ini di beberapa modul. Pilih audit mana yang mau dipakai buat laporan ini sebelum lanjut.
+                Ada {pendingMultiAudit.length} pilihan audit ganda. Periksa tanggal yang digunakan untuk setiap cabang dan modul.
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
                 {pendingMultiAudit.map((p) => {
@@ -1389,6 +1742,7 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
                       <select
                         className="input"
                         style={{ width: 220 }}
+                        disabled={generating}
                         value={multiAuditChoices[key] || p.options[0]?.id || ""}
                         onChange={(e) => setMultiAuditChoices((prev) => ({ ...prev, [key]: e.target.value }))}
                       >
@@ -1399,28 +1753,29 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
                 })}
               </div>
               <div style={{ display: "flex", gap: 8 }}>
-                <button className="btn-ghost" onClick={() => { setShowPicker(false); setPendingMultiAudit([]); }}>Batal</button>
+                <button className="btn-ghost" disabled={generating} onClick={() => {  setShowPicker(false); setPendingMultiAudit([]); }}>Batal</button>
                 <button
                   className="btn"
                   style={{ flex: 1 }}
+                  disabled={generating}
                   onClick={() => {
                     const filled = { ...multiAuditChoices };
                     pendingMultiAudit.forEach((p) => {
                       const key = `${p.branchId}|${p.moduleKey}`;
-                      if (!filled[key]) filled[key] = p.options[0]?.id;
+                      if (!p.options.some(o=>o.id===filled[key])) filled[key] = p.options[0]?.id;
                     });
                     setMultiAuditChoices(filled);
                     generate(filled);
                   }}
                 >
-                  Lanjutkan Review
+                  {generating ? (progress || "Memuat…") : "Lanjutkan Review"}
                 </button>
               </div>
             </div>
           ) : (
             <>
               <button className="btn" disabled={generating} onClick={() => generate()} style={{ width: "100%" }}>
-                {generating ? (progress || "Memproses\u2026") : "Review Laporan Bulanan"}
+                {generating ? (progress || "Memproses\u2026") : "Muat Data Laporan"}
               </button>
               <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 10 }}>
                 Pilih periode dan cabang. Jika tersedia beberapa audit, pilih audit yang digunakan. Hasilnya dapat ditinjau sebelum PPT dibuat.
@@ -1429,7 +1784,7 @@ function LaporanBulananWorkspace({ profile, riskSnapshot }) {
           )}
         </div>)}
       </div>
-      {reviewData&&reviewDraft&&<MonthlyAuditReview review={reviewData} draft={reviewDraft} setDraft={setReviewDraft} onExport={exportReviewed} onBack={backToSelection} generating={generating} progress={progress}/>}
+      {reviewData&&reviewDraft&&<MonthlyAuditReview review={reviewData} draft={reviewDraft} setDraft={ubahDraf} notice={notice} onSave={prefix?simpanLokal:null} onExport={exportReviewed} onBack={backToSelection} generating={generating} progress={progress}/>}
     </div>
   );
 }
