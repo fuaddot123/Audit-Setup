@@ -168,19 +168,130 @@ const HASIL_MUTASI = {
   terbuka: "Selisih belum selesai",
   dokumen: "Stok sesuai, bukti belum lengkap",
 };
+// Berlaku untuk catatan baru. Catatan lama tidak membuktikan adanya persetujuan CEO.
+const TAHAP_BA = {
+  belum:"Belum diajukan",
+  area:"Diajukan Store Manager, menunggu Area Manager",
+  ceo:"Diketahui Area Manager, menunggu persetujuan CEO",
+  setuju:"Disetujui CEO",
+  tolak:"Ditolak CEO",
+};
+const LOKASI_BA = {
+  toko:"Di toko", kirim:"Dikirim ke pusat", pusat:"Diterima pusat",
+  lain:"Di lokasi lain", tidak:"Belum ditemukan",
+};
+const REKON_BA = {
+  cocok:"Identitas dan jumlah cocok setelah ditelusuri",
+  selisih:"Ada selisih saat pemeriksaan",
+  koreksi:"Selisih saat pemeriksaan, sudah dikoreksi",
+  cek:"Masih perlu klarifikasi",
+};
+const EKSEKUSI_BA = {
+  belum:"Belum diproses", selesai:"Sudah tercatat di Nexa",
+  out:"Baru Adjust Out", masuk:"Baru Adjust In",
+};
+const baruBA=m=>Object.prototype.hasOwnProperty.call(m,"tahapBA");
+const eksternalBA=m=>["kirim","pusat","lain"].includes(m.posisiBA);
+const adaOut=m=>["selesai","out"].includes(m.nexaBA);
+const adaIn=m=>m.tujuan==="tukar"&&["selesai","masuk"].includes(m.nexaBA);
+const waktuBA=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+function statusProses(m) {
+  if(!baruBA(m))return HASIL_MUTASI[m.hasil]||"";
+  if(m.rekonBA==="selisih")return "Selisih belum selesai";
+  if(m.rekonBA==="cek"||m.posisiBA==="tidak")return "Perlu klarifikasi";
+  if(m.nexaBA&&m.nexaBA!=="belum"&&m.tahapBA!=="setuju")return "Perlu klarifikasi eksekusi Nexa";
+  if(m.tahapBA==="tolak")return "Pengajuan ditolak";
+  if(m.tahapBA==="belum")return "Belum diajukan";
+  if(m.tahapBA==="area")return "Menunggu Area Manager";
+  if(m.tahapBA==="ceo")return "Menunggu persetujuan CEO";
+  if(m.tahapBA!=="setuju"||!m.nexaBA||!m.rekonBA)return "Belum lengkap";
+  if(m.nexaBA==="belum")return "Menunggu eksekusi Accounting Manager";
+  if(m.nexaBA!=="selesai")return "Transaksi baru sebagian";
+  return m.rekonBA==="koreksi"?"Koreksi terverifikasi":"Terverifikasi";
+}
+function hasilBA(m){
+  if(m.rekonBA==="selisih")return "terbuka";
+  if(m.rekonBA==="koreksi")return "koreksi";
+  return siapMutasi(m)?"sesuai":"dokumen";
+}
+function siapMutasi(m){
+  if(!baruBA(m))return ["sesuai","koreksi"].includes(m.hasil);
+  return m.tahapBA==="setuju"&&m.nexaBA==="selesai"&&m.posisiBA!=="tidak"&&
+    ["cocok","koreksi"].includes(m.rekonBA);
+}
+function butuhCatatan(m) {
+  if(!baruBA(m))return m.hasil!=="sesuai";
+  return m.rekonBA!=="cocok"||["tolak","belum"].includes(m.tahapBA)||
+    (m.tahapBA!=="setuju"&&m.nexaBA!=="belum");
+}
+function ubahProses(m,patch){
+  const n={...m,verifikasiPada:"",...patch};
+  if(!baruBA(n))return n;
+  if(n.tahapBA==="belum"){n.nomorBA="";n.tanggalBA="";}
+  if(n.tahapBA!=="setuju"){n.persetujuan="";n.tanggalCEO="";}
+  if(!eksternalBA(n))n.buktiKirim="";
+  if(n.posisiBA!=="pusat")n.buktiTerima="";
+  if(!adaOut(n)){n.refOut="";n.tanggalOut="";}
+  if(!adaIn(n)){n.refIn="";n.tanggalIn="";}
+  return {...n,hasil:hasilBA(n)};
+}
+function cekProses(m,auditDate){
+  const ada=k=>!!isiService(m[k]);
+  const validDate=k=>tanggalValid(m[k])&&m[k]<=waktuBA();
+  const opsi=(map,k)=>Object.prototype.hasOwnProperty.call(map,m[k]);
+  if(!opsi(LOKASI_BA,"posisiBA"))return "Pilih posisi saat audit.";
+  if(!opsi(REKON_BA,"rekonBA"))return "Pilih hasil pencocokan stok.";
+  if(!opsi(TAHAP_BA,"tahapBA"))return "Pilih tahap pengajuan.";
+  if(!opsi(EKSEKUSI_BA,"nexaBA"))return "Pilih status transaksi Nexa.";
+  if(m.tujuan!=="tukar"&&["out","masuk"].includes(m.nexaBA))return "Status sebagian hanya berlaku untuk pertukaran.";
+  if(m.tahapBA!=="belum"&&(!ada("nomorBA")||!validDate("tanggalBA")))return "Isi nomor dan tanggal pengajuan BA yang valid.";
+  if(m.tahapBA==="setuju"){
+    if(!ada("persetujuan")||!validDate("tanggalCEO"))return "Isi referensi dan tanggal persetujuan CEO.";
+    if(m.tanggalCEO<m.tanggalBA)return "Tanggal persetujuan mendahului pengajuan.";
+  }
+  if(m.rekonBA==="cocok"){
+    if(m.posisiBA==="tidak")return "Barang belum ditemukan. Periksa kembali hasil pencocokan.";
+    if(eksternalBA(m)&&!ada("buktiKirim"))return "Isi referensi bukti pengiriman atau serah terima, atau pilih Masih perlu klarifikasi.";
+    if(m.posisiBA==="pusat"&&!ada("buktiTerima"))return "Isi bukti penerimaan pusat atau pilih Dikirim ke pusat jika baru ada bukti kirim.";
+  }
+  if(m.rekonBA==="koreksi"&&(m.nexaBA!=="selesai"||m.tahapBA!=="setuju"))return "Koreksi belum lengkap. Catat selisih awal sampai persetujuan dan transaksi selesai.";
+  for(const k of ["Out","In"]){
+    if(!(k==="Out"?adaOut(m):adaIn(m)))continue;
+    const date=m["tanggal"+k];
+    if(!ada("ref"+k)||!validDate("tanggal"+k))return "Lengkapi nomor dan tanggal Adjust "+k+".";
+    if(m.tahapBA==="setuju"&&date<m.tanggalCEO)return "Tanggal Adjust "+k+" mendahului persetujuan CEO. Periksa bukti dan urutan transaksi.";
+  }
+  if(butuhCatatan(m)&&!ada("catatan"))return "Isi kondisi awal dan tindak lanjut.";
+  if(m.hasil!==hasilBA(m))return "Periksa kembali hasil pencocokan stok.";
+  return "";
+}
+function infoProses(m){
+  if(!baruBA(m))return "";
+  const tanggal=t=>t?t.split("-").reverse().join("/"):"";
+  return [LOKASI_BA[m.posisiBA],m.buktiKirim&&"Bukti kirim / serah terima · "+m.buktiKirim,
+    m.buktiTerima&&"Diterima · "+m.buktiTerima,REKON_BA[m.rekonBA],
+    m.nomorBA&&"Pengajuan · "+m.nomorBA+" · "+tanggal(m.tanggalBA),
+    m.tahapBA==="ceo"&&statusProses(m)==="Menunggu persetujuan CEO"?"Diketahui Area Manager":TAHAP_BA[m.tahapBA],
+    m.tahapBA==="setuju"&&"Bukti CEO · "+m.persetujuan+" · "+tanggal(m.tanggalCEO),
+    m.nexaBA!=="belum"&&"Nexa · "+EKSEKUSI_BA[m.nexaBA],
+    m.tahapBA==="setuju"&&m.nexaBA!=="belum"&&"Pelaksana · Accounting Manager"
+  ].filter(x=>x&&x!==statusProses(m)).map(esc).join("<br>");
+}
+
 function daftarMutasi(row) {
   return !row.nexa && Array.isArray(row.verifikasiBarang) ? row.verifikasiBarang : [];
 }
 function mutasiBaru(tujuan, jenis) {
   return {tujuan, jenis, nama:"", sn:"", qty:1, refOut:"", tanggalOut:"",
-    persetujuan:"", hasil:"", catatan:"", verifikasiPada:"",
+    persetujuan:"", hasil:"dokumen", catatan:"", verifikasiPada:"",
+    tahapBA:"",posisiBA:"",rekonBA:"",nexaBA:"",nomorBA:"",tanggalBA:"",tanggalCEO:"",buktiKirim:"",buktiTerima:"",
     ...(tujuan==="inventaris" ? {peruntukan:"",lokasi:""} :
         tujuan==="rusak" ? {kerusakan:"",buktiTeknis:""} :
         {namaIn:"",snIn:"",refIn:"",tanggalIn:""})};
 }
 const kunciSN = value => isiService(value).replace(/\s/g,"").toUpperCase();
-const mutasiTerbuka = m => ["terbuka","dokumen"].includes(m.hasil);
-const selisihSaatAudit = m => ["koreksi","terbuka"].includes(m.hasil);
+const mutasiTerbuka = m => !siapMutasi(m);
+const selisihSaatAudit = m => ["koreksi","terbuka"].includes(m.hasil) || (baruBA(m)&&["selisih","koreksi"].includes(m.rekonBA));
 function tanggalValid(v) {
   return /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) &&
     new Date(v).toISOString().slice(0,10) === v;
@@ -191,6 +302,10 @@ function cekMutasi(m,auditDate) {
   if(!tanggalValid(auditDate))return "Isi tanggal audit.";
   if(!Object.prototype.hasOwnProperty.call(TUJUAN_MUTASI,m.tujuan))return "Pilih tujuan verifikasi.";
   if(!["Laptop","Aksesori"].includes(m.jenis)||!ada("nama"))return "Lengkapi jenis dan nama barang keluar.";
+  if(baruBA(m)){
+    const masalah=cekProses(m,auditDate);
+    if(masalah)return masalah;
+  }
   const pending=mutasiTerbuka(m);
   if(tukar&&!pending&&!ada("namaIn"))return "Isi nama dan tipe barang masuk.";
   if(m.jenis==="Laptop"&&(!ada("sn")||(tukar&&!pending&&!ada("snIn"))))return "Lengkapi nomor seri laptop.";
@@ -201,7 +316,7 @@ function cekMutasi(m,auditDate) {
   if(m.tujuan==="inventaris"&&(!ada("peruntukan")||!ada("lokasi")))return "Lengkapi peruntukan dan lokasi inventaris.";
   if(m.tujuan==="rusak"&&!ada("kerusakan"))return "Jelaskan kerusakan barang.";
   if(!Object.prototype.hasOwnProperty.call(HASIL_MUTASI,m.hasil))return "Pilih hasil pemeriksaan.";
-  if(m.hasil!=="sesuai"&&!ada("catatan"))return "Jelaskan kondisi awal dan tindak lanjut atau bukti yang masih kurang.";
+  if(!baruBA(m)&&m.hasil!=="sesuai"&&!ada("catatan"))return "Jelaskan kondisi awal dan tindak lanjut atau bukti yang masih kurang.";
   if(!pending&&!ada("persetujuan"))return "Isi referensi persetujuan.";
   if(!pending&&m.tujuan==="rusak"&&!ada("buktiTeknis"))return "Isi referensi hasil pemeriksaan teknis.";
   const arah=tukar?["Out","In"]:["Out"];
@@ -211,7 +326,7 @@ function cekMutasi(m,auditDate) {
     if(!pending&&(!ada("ref"+k)||!t))return "Lengkapi nomor dan tanggal Adjust "+k+".";
     if(t&&!tanggalValid(t))return "Periksa tanggal Adjust "+k+".";
     if(t&&t>hariIni)return "Tanggal Adjust "+k+" belum terjadi.";
-    if(t&&m.hasil==="sesuai"&&t>auditDate)return "Transaksi setelah tanggal audit tidak dapat dinyatakan sesuai saat pemeriksaan.";
+    if(!baruBA(m)&&t&&m.hasil==="sesuai"&&t>auditDate)return "Transaksi setelah tanggal audit tidak dapat dinyatakan sesuai saat pemeriksaan.";
   }
   if(m.hasil==="koreksi"&&!arah.some(k=>m["tanggal"+k]>=auditDate))return "Periksa tanggal koreksi. Setidaknya satu transaksi harus terjadi saat atau setelah audit.";
   return "";
@@ -237,8 +352,8 @@ function rekapVerifikasi(rows,auditDate) {
         if(serials.has(sn))masalah||="SN "+sn+" sudah tercatat pada verifikasi lain di BA ini.";
         serials.add(sn);
       }
-      if(!sns.size&&isiService(m.refOut)){
-        const key=JSON.stringify([m.refOut,m.nama,m.tujuan,m.namaIn,m.refIn,m.lokasi,m.peruntukan,m.buktiTeknis].map(kunciSN));
+      if(!sns.size&&(isiService(m.refOut)||isiService(m.nomorBA))){
+        const key=JSON.stringify([m.refOut||m.nomorBA,m.nama,m.tujuan,m.namaIn,m.refIn,m.lokasi,m.peruntukan,m.buktiTeknis].map(kunciSN));
         if(tanpaSN.has(key))masalah||="Rincian transaksi yang sama sudah ada. Gabungkan jumlah aksesori tanpa SN.";
         tanpaSN.add(key);
       }
@@ -256,11 +371,18 @@ function rekapVerifikasi(rows,auditDate) {
   return {...data,mutasi,jumlahMutasi,tertunda,koreksi,ada:data.items.length>0||mutasi.length>0};
 }
 function ringkasVerifikasi(data) {
+  const tahap=new Map();
+  for(const m of data.mutasi){
+    if(baruBA(m)&&mutasiTerbuka(m)){
+      const label=statusProses(m);
+      tahap.set(label,(tahap.get(label)||0)+1);
+    }
+  }
   return [data.total?ringkasService(data):"",
     ...Object.entries(data.jumlahMutasi).filter(([,v])=>v).map(([k,v])=>
       TUJUAN_MUTASI[k]+" "+v+(k==="tukar"?" pasang":" unit")+" terverifikasi"),
     data.koreksi&&data.koreksi+" catatan dikoreksi setelah temuan",
-    data.tertunda&&data.tertunda+" catatan belum tuntas"
+    data.tertunda&&data.tertunda+" catatan belum tuntas", ...Array.from(tahap,([k,n])=>k+" ("+n+")")
   ].filter(Boolean).join(" · ");
 }
 function catatanVerifikasi(row){
@@ -285,7 +407,9 @@ function lampiranVerifikasi(html,data,cabang,auditDate) {
   if(!data.mutasi.length)return service;
   const teks=x=>esc(isiService(x)||"—");
   const tgl=v=>v?teks(v.split("-").reverse().join("/")):"—";
-  const transaksi=(m,arah)=>"<b>Adjust "+arah+"</b><br>"+teks(m["ref"+arah])+" · "+tgl(m["tanggal"+arah]);
+  const transaksi=(m,arah)=>baruBA(m)&&!(arah==="In"?adaIn(m):adaOut(m))
+    ? "Adjust "+arah+" belum diproses"
+    : "<b>Adjust "+arah+"</b><br>"+teks(m["ref"+arah])+" · "+tgl(m["tanggal"+arah])+(m["tanggal"+arah]>auditDate?" (setelah audit)":"");
   const barang=(m,k)=>"<b>"+teks(m["nama"+k])+"</b><br>"+teks(m.jenis)+(m["sn"+k]?" · SN "+teks(m["sn"+k]):"");
   const tabel=Object.entries(TUJUAN_MUTASI).map(([k,title])=>{
     const items=data.mutasi.filter(m=>m.tujuan===k);
@@ -297,8 +421,8 @@ function lampiranVerifikasi(html,data,cabang,auditDate) {
         teks(m.kerusakan)+"<br>Bukti teknis · "+teks(m.buktiTeknis);
       return '<tr><td><b>'+teks(m.baris)+'</b><br>'+Number(m.qty)+(tukar?" pasang":" unit")+
         '</td><td>'+barang(m,"")+"<br>"+transaksi(m,"Out")+'</td><td>'+detail+
-        '</td><td><b style="color:'+(mutasiTerbuka(m)?"#925009":"#322358")+'">'+teks(HASIL_MUTASI[m.hasil])+
-        '</b><br>Persetujuan · '+teks(m.persetujuan)+(isiService(m.catatan)?"<br>"+teks(m.catatan):"")+'</td></tr>';
+        '</td><td><b style="color:'+(mutasiTerbuka(m)?"#925009":"#322358")+'">'+teks(statusProses(m))+
+         '</b><br>'+(baruBA(m)?infoProses(m):'Persetujuan · '+teks(m.persetujuan))+(isiService(m.catatan)?"<br>"+teks(m.catatan):"")+'</td></tr>';
     }).join("");
     return '<table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:27%"><col style="width:29%"></colgroup>'+
       '<thead><tr><th colspan="4" class="ba-mut-title">'+title+'</th></tr><tr><th>Baris stok</th><th>Barang keluar</th><th>'+
@@ -2290,7 +2414,7 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
   const services=daftarService(row);
   if(!canEdit&&!list.length&&!services.length)return null;
   const setList=items=>onUpdate("verifikasiBarang",items);
-  const ubah=(i,patch)=>setList(list.map((m,j)=>i===j?{...m,verifikasiPada:"",...patch}:m));
+  const ubah=(i,patch)=>setList(list.map((m,j)=>i===j?ubahProses(m,patch):m));
   const tambah=(event,k)=>{
     const menu=event.currentTarget.closest("details");
     if(menu)menu.open=false;
@@ -2307,16 +2431,33 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
     {!!services.length&&<EditorService row={row} auditDate={auditDate} canEdit={canEdit} onChange={items=>onUpdate("barangService",items)}/>}
     {list.map((m,i)=>{
       const tukar=m.tujuan==="tukar";
+      const baru=baruBA(m);
       const perUnit=m.jenis==="Laptop"||!!isiService(m.sn)||(tukar&&!!isiService(m.snIn));
       const masalah=cekMutasi(m,auditDate);
       const cocok=!selisihSaatAudit(m)||row.status==="Selisih";
       const sudah=!masalah&&cocok&&m.verifikasiPada===auditDate;
       const tunda=mutasiTerbuka(m);
-      const status=!sudah?"Perlu konfirmasi":tunda?"Belum tuntas":m.hasil==="koreksi"?"Koreksi terverifikasi":"Terverifikasi";
+      const status=!sudah?"Perlu konfirmasi":baru?statusProses(m):tunda?"Belum tuntas":m.hasil==="koreksi"?"Koreksi terverifikasi":"Terverifikasi";
       const field=(label,key,opts={})=><label style={lbl}>{label}
         <input className="input" style={input} maxLength={160} value={m[key]??""} disabled={!canEdit}
           onChange={e=>ubah(i,{[key]:e.target.value})} {...opts}/>
       </label>;
+      const pilihan=(label,key,opsi)=><label style={{...lbl,...(["tahapBA","rekonBA"].includes(key)?{gridColumn:"1 / -1"}:{})}}>{label}
+        <select className="input" style={input} value={m[key]||""} disabled={!canEdit} onChange={e=>{
+          const value=e.target.value;
+          const next=ubahProses(m,{[key]:value});
+          const cleared=["refOut","tanggalOut","refIn","tanggalIn","tanggalCEO","persetujuan","nomorBA","tanggalBA","buktiKirim","buktiTerima"]
+            .some(k=>isiService(m[k])&&!isiService(next[k]));
+          if(!cleared||window.confirm("Pilihan ini akan mengosongkan rincian yang tidak berlaku lagi. Lanjutkan?"))ubah(i,{[key]:value});
+        }}>
+          <option value="">Pilih</option>
+          {Object.entries(opsi).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>;
+      const transaksi=arah=><>
+        {field("Nomor Adjust "+arah+" di Nexa","ref"+arah)}
+        {field("Tanggal Adjust "+arah,"tanggal"+arah,{type:"date",max:baru?waktuBA():m.hasil==="sesuai"?auditDate:undefined})}
+      </>;
       const identity=(masuk=false)=>{
         const k=masuk?"In":"",arah=masuk?"In":"Out";
         return <div style={{display:"grid",gap:8}}>
@@ -2324,8 +2465,7 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
           <div style={grid}>
             {field("Nama dan tipe barang","nama"+k,{maxLength:120})}
             {field(m.jenis==="Laptop"?"Nomor seri (SN)":"SN jika ada","sn"+k,{maxLength:90})}
-            {field("Nomor Adjust "+arah+" di Nexa","ref"+arah)}
-            {field("Tanggal Adjust "+arah,"tanggal"+arah,{type:"date",max:m.hasil==="sesuai"?auditDate:undefined})}
+            {!baru&&transaksi(arah)}
           </div>
         </div>;
       };
@@ -2344,13 +2484,25 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
             </select>
           </label>
           {field(tukar?"Jumlah pasang (keluar = masuk)":"Jumlah unit","qty",{type:"number",min:1,step:1,max:perUnit?1:undefined,disabled:!canEdit||(perUnit&&Number(m.qty)===1)})}
-          <label style={lbl}>Hasil pemeriksaan
+          {!baru&&<label style={lbl}>Hasil pemeriksaan (catatan lama)
             <select className="input" style={input} disabled={!canEdit} value={m.hasil} onChange={e=>ubah(i,{hasil:e.target.value})}>
               <option value="">Pilih kondisi</option>
               {Object.entries(HASIL_MUTASI).map(([k,v])=><option key={k} value={k}>{v}</option>)}
             </select>
-          </label>
+          </label>}
         </div>
+        {!baru&&canEdit&&<div style={small}>
+          <button type="button" className="btn-ghost" style={button} onClick={()=>{
+            if(!window.confirm("Gunakan alur pengajuan untuk catatan ini? Rincian lama tetap disimpan. Periksa posisi, tahap pengajuan dan transaksi, lalu konfirmasi ulang."))return;
+            const out=!!(m.refOut||m.tanggalOut),masuk=tukar&&!!(m.refIn||m.tanggalIn);
+            const nexaBA=out?(!tukar||masuk?"selesai":"out"):masuk?"masuk":"belum";
+            const baruM={...mutasiBaru(m.tujuan,m.jenis),...m,nexaBA,hasilLama:m.hasil,
+              rekamanPersetujuan:m.persetujuan||"",persetujuan:"",verifikasiPada:"",
+              rekonBA:selisihSaatAudit(m)?(m.hasil==="koreksi"?"koreksi":"selisih"):""};
+            setList(list.map((old,j)=>j===i?{...baruM,hasil:hasilBA(baruM)}:old));
+          }}>Gunakan alur pengajuan</button>
+        </div>}
+        {baru&&m.hasilLama&&<div style={small}>Catatan sebelumnya · {HASIL_MUTASI[m.hasilLama]} {m.rekamanPersetujuan&&" · "+m.rekamanPersetujuan}</div>}
         {tukar&&<div style={small}>Catat dua sisi pertukaran dalam satu formulir. Untuk barang dengan SN, tambahkan satu pasangan per catatan.</div>}
         {identity()}
         {tukar?identity(true):<div style={grid}>{m.tujuan==="inventaris"?<>
@@ -2358,9 +2510,49 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
         </>:<>
           {field("Kerusakan dan alasan tidak bisa diservis","kerusakan")}{field("Referensi hasil pemeriksaan teknis","buktiTeknis")}
         </>}</div>}
+        {baru&&<>
+          <div style={{borderTop:"1px solid var(--border)",paddingTop:10}}>
+            <strong style={{fontSize:13}}>Posisi dan kondisi saat audit</strong>
+            <div style={{...grid,marginTop:8}}>
+              {pilihan("Posisi barang","posisiBA",LOKASI_BA)}
+              {eksternalBA(m)&&field(m.posisiBA==="lain"?"Lokasi dan bukti serah terima":"Bukti kirim ke pusat (resi / surat jalan)","buktiKirim")}
+              {m.posisiBA==="pusat"&&field("Bukti penerimaan pusat","buktiTerima")}
+              {pilihan("Pencocokan fisik dengan Nexa","rekonBA",REKON_BA)}
+            </div>
+            {eksternalBA(m)&&<p style={small}>Cocokkan identitas, SN jika ada, jumlah, dan tujuan dengan dokumen pengiriman. BA pengajuan saja belum membuktikan barang sudah dikirim.</p>}
+          </div>
+          <div style={{borderTop:"1px solid var(--border)",paddingTop:10}}>
+            <strong style={{fontSize:13}}>Pengajuan Adjust Stock</strong>
+            <div style={{...grid,marginTop:8}}>
+              {pilihan("Tahap pengajuan","tahapBA",TAHAP_BA)}
+              {m.tahapBA&&m.tahapBA!=="belum"&&<>
+                {field("Nomor BA pengajuan","nomorBA")}
+                {field("Tanggal pengajuan","tanggalBA",{type:"date",max:waktuBA()})}
+              </>}
+              {m.tahapBA==="setuju"&&<>
+                {field("Referensi persetujuan CEO","persetujuan")}
+                {field("Tanggal persetujuan CEO","tanggalCEO",{type:"date",min:m.tanggalBA||undefined,max:waktuBA()})}
+              </>}
+            </div>
+          </div>
+          <div style={{borderTop:"1px solid var(--border)",paddingTop:10}}>
+            <strong style={{fontSize:13}}>Eksekusi di Nexa</strong>
+            <p style={small}>Accounting Manager menjalankan transaksi setelah CEO menyetujui pengajuan. Catat status yang benar-benar terlihat di Nexa.</p>
+            <div style={grid}>
+              {pilihan("Status transaksi","nexaBA",tukar?EKSEKUSI_BA:{belum:EKSEKUSI_BA.belum,selesai:EKSEKUSI_BA.selesai})}
+              {adaOut(m)&&transaksi("Out")}
+              {adaIn(m)&&transaksi("In")}
+            </div>
+          </div>
+          <div style={{...small,padding:10,background:"var(--surface-alt)",borderRadius:8}} aria-live="polite">
+            <b>{masalah?"Periksa isian":sudah?"Catatan dikonfirmasi":siapMutasi(m)?"Siap dikonfirmasi":statusProses(m)}</b>
+            {m.rekonBA==="cek"&&<div>Lengkap atau Selisih tetap ditentukan auditor pada baris stok. Dokumentasikan dasar penilaian.</div>}
+            {m.rekonBA==="cocok"&&m.nexaBA==="belum"&&<div>Pengajuan yang masih berjalan tidak mengubah status stok secara otomatis.</div>}
+          </div>
+        </>}
         <div style={grid}>
-          {field("Referensi persetujuan","persetujuan")}
-          {field(m.hasil==="sesuai"?"Catatan (opsional)":"Kondisi awal dan tindak lanjut","catatan",{maxLength:350})}
+          {!baru&&field("Referensi persetujuan","persetujuan")}
+          {field(butuhCatatan(m)?"Kondisi awal dan tindak lanjut":"Catatan (opsional)","catatan",{maxLength:350})}
         </div>
         {tunda&&<div style={small}>Isi bukti yang sudah tersedia dan jelaskan yang masih kurang. Catatan ini tidak masuk jumlah terverifikasi.</div>}
         {selisihSaatAudit(m)&&<div style={{...small,color:"var(--danger-text)"}}>Pilih Selisih pada baris stok dan isi detail selisih awal. Koreksi tetap dicatat sebagai tindak lanjut.</div>}
