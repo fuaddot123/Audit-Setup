@@ -83,7 +83,7 @@ function rekapService(rows, auditDate) {
     const nama = isiService(row.nama);
     if (!nama) errors.push("Isi nama barang/brand pada baris stok yang memuat service.");
     if (row.status === "Selisih" && !daftarBarangSelisih(row).some(b => isiService(b.nama))) {
-      errors.push(nama + " • Isi nama barang yang masih selisih. Jika hanya ada service terverifikasi, pilih Lengkap.");
+      errors.push(nama + " • Isi nama barang yang selisih saat audit. Jika semua sudah sesuai saat itu, pilih Lengkap.");
     }
     daftar.forEach((s, i) => {
       const sn = isiService(s.sn).replace(/\s/g, "").toUpperCase();
@@ -153,6 +153,169 @@ function denganLampiranService(html, data, cabang, auditDate) {
     </section>`;
   const idx = html.toLowerCase().lastIndexOf("</body");
   return idx < 0 ? html + lampiran : html.slice(0, idx) + lampiran + html.slice(idx);
+}
+
+// Catatan manual melekat pada baris BA. Tidak membuat transaksi di Nexa.
+// Satu pertukaran = satu pasangan keluar/masuk dengan jumlah yang sama.
+const TUJUAN_MUTASI = {
+  inventaris: "Alih inventaris",
+  rusak: "Rusak tidak bisa diservis",
+  tukar: "Barang tertukar",
+};
+const HASIL_MUTASI = {
+  sesuai: "Sesuai saat pemeriksaan",
+  koreksi: "Selisih saat audit, kemudian dikoreksi",
+  terbuka: "Selisih belum selesai",
+  dokumen: "Stok sesuai, bukti belum lengkap",
+};
+function daftarMutasi(row) {
+  return !row.nexa && Array.isArray(row.verifikasiBarang) ? row.verifikasiBarang : [];
+}
+function mutasiBaru(tujuan, jenis) {
+  return {tujuan, jenis, nama:"", sn:"", qty:1, refOut:"", tanggalOut:"",
+    persetujuan:"", hasil:"", catatan:"", verifikasiPada:"",
+    ...(tujuan==="inventaris" ? {peruntukan:"",lokasi:""} :
+        tujuan==="rusak" ? {kerusakan:"",buktiTeknis:""} :
+        {namaIn:"",snIn:"",refIn:"",tanggalIn:""})};
+}
+const kunciSN = value => isiService(value).replace(/\s/g,"").toUpperCase();
+const mutasiTerbuka = m => ["terbuka","dokumen"].includes(m.hasil);
+const selisihSaatAudit = m => ["koreksi","terbuka"].includes(m.hasil);
+function tanggalValid(v) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) &&
+    new Date(v).toISOString().slice(0,10) === v;
+}
+function cekMutasi(m,auditDate) {
+  const ada=k=>!!isiService(m[k]);
+  const tukar=m.tujuan==="tukar";
+  if(!tanggalValid(auditDate))return "Isi tanggal audit.";
+  if(!Object.prototype.hasOwnProperty.call(TUJUAN_MUTASI,m.tujuan))return "Pilih tujuan verifikasi.";
+  if(!["Laptop","Aksesori"].includes(m.jenis)||!ada("nama"))return "Lengkapi jenis dan nama barang keluar.";
+  const pending=mutasiTerbuka(m);
+  if(tukar&&!pending&&!ada("namaIn"))return "Isi nama dan tipe barang masuk.";
+  if(m.jenis==="Laptop"&&(!ada("sn")||(tukar&&!pending&&!ada("snIn"))))return "Lengkapi nomor seri laptop.";
+  if(!Number.isSafeInteger(Number(m.qty))||Number(m.qty)<1)return "Jumlah unit harus bilangan bulat positif.";
+  if((m.jenis==="Laptop"||ada("sn")||(tukar&&ada("snIn")))&&Number(m.qty)!==1)return "Gunakan satu catatan per nomor seri.";
+  if(tukar&&kunciSN(m.nama)===kunciSN(m.namaIn)&&kunciSN(m.sn)===kunciSN(m.snIn))
+    return "Nama, tipe dan SN sama. Periksa kembali identitas kedua barang.";
+  if(m.tujuan==="inventaris"&&(!ada("peruntukan")||!ada("lokasi")))return "Lengkapi peruntukan dan lokasi inventaris.";
+  if(m.tujuan==="rusak"&&!ada("kerusakan"))return "Jelaskan kerusakan barang.";
+  if(!Object.prototype.hasOwnProperty.call(HASIL_MUTASI,m.hasil))return "Pilih hasil pemeriksaan.";
+  if(m.hasil!=="sesuai"&&!ada("catatan"))return "Jelaskan kondisi awal dan tindak lanjut atau bukti yang masih kurang.";
+  if(!pending&&!ada("persetujuan"))return "Isi referensi persetujuan.";
+  if(!pending&&m.tujuan==="rusak"&&!ada("buktiTeknis"))return "Isi referensi hasil pemeriksaan teknis.";
+  const arah=tukar?["Out","In"]:["Out"];
+  const hariIni=new Date(Date.now()+7*60*60*1000).toISOString().slice(0,10); // WIB
+  for(const k of arah){
+    const t=m["tanggal"+k];
+    if(!pending&&(!ada("ref"+k)||!t))return "Lengkapi nomor dan tanggal Adjust "+k+".";
+    if(t&&!tanggalValid(t))return "Periksa tanggal Adjust "+k+".";
+    if(t&&t>hariIni)return "Tanggal Adjust "+k+" belum terjadi.";
+    if(t&&m.hasil==="sesuai"&&t>auditDate)return "Transaksi setelah tanggal audit tidak dapat dinyatakan sesuai saat pemeriksaan.";
+  }
+  if(m.hasil==="koreksi"&&!arah.some(k=>m["tanggal"+k]>=auditDate))return "Periksa tanggal koreksi. Setidaknya satu transaksi harus terjadi saat atau setelah audit.";
+  return "";
+}
+function rekapVerifikasi(rows,auditDate) {
+  const data=rekapService(rows,auditDate);
+  const serials=new Set(data.items.map(x=>kunciSN(x.sn)).filter(Boolean));
+  const mutasi=[], jumlahMutasi={inventaris:0,rusak:0,tukar:0};
+  const tanpaSN=new Set();
+  let tertunda=0,koreksi=0;
+  for(const row of rows) {
+    const list=daftarMutasi(row);
+    if(!list.length)continue;
+    const baris=isiService(row.nama);
+    if(!baris)data.error||="Isi nama barang atau brand pada baris stok.";
+    if(row.status==="Selisih"&&!daftarBarangSelisih(row).some(b=>isiService(b.nama)))
+      data.error||=baris+" · Isi detail barang yang selisih saat audit.";
+    list.forEach((m,i)=>{
+      let masalah=cekMutasi(m,auditDate);
+      const id=baris+" · "+(TUJUAN_MUTASI[m.tujuan]||"Verifikasi")+" "+(i+1)+" · ";
+      const sns=new Set([kunciSN(m.sn),m.tujuan==="tukar"?kunciSN(m.snIn):""].filter(Boolean));
+      for(const sn of sns){
+        if(serials.has(sn))masalah||="SN "+sn+" sudah tercatat pada verifikasi lain di BA ini.";
+        serials.add(sn);
+      }
+      if(!sns.size&&isiService(m.refOut)){
+        const key=JSON.stringify([m.refOut,m.nama,m.tujuan,m.namaIn,m.refIn,m.lokasi,m.peruntukan,m.buktiTeknis].map(kunciSN));
+        if(tanpaSN.has(key))masalah||="Rincian transaksi yang sama sudah ada. Gabungkan jumlah aksesori tanpa SN.";
+        tanpaSN.add(key);
+      }
+      if(selisihSaatAudit(m)&&row.status!=="Selisih")masalah||="Pilih Selisih dan catat kondisi awal saat audit.";
+      if(m.verifikasiPada!==auditDate)masalah||="Konfirmasi catatan auditor.";
+      if(masalah)data.error||=id+masalah;
+      else if(mutasiTerbuka(m))tertunda++;
+      else {
+        jumlahMutasi[m.tujuan]+=Number(m.qty);
+        if(m.hasil==="koreksi")koreksi++;
+      }
+      mutasi.push({...m,baris});
+    });
+  }
+  return {...data,mutasi,jumlahMutasi,tertunda,koreksi,ada:data.items.length>0||mutasi.length>0};
+}
+function ringkasVerifikasi(data) {
+  return [data.total?ringkasService(data):"",
+    ...Object.entries(data.jumlahMutasi).filter(([,v])=>v).map(([k,v])=>
+      TUJUAN_MUTASI[k]+" "+v+(k==="tukar"?" pasang":" unit")+" terverifikasi"),
+    data.koreksi&&data.koreksi+" catatan dikoreksi setelah temuan",
+    data.tertunda&&data.tertunda+" catatan belum tuntas"
+  ].filter(Boolean).join(" · ");
+}
+function catatanVerifikasi(row){
+  const list=daftarMutasi(row);
+  return catatanService(row)+Object.entries(TUJUAN_MUTASI).map(([k,nama])=>{
+    const group=list.filter(m=>m.tujuan===k);
+    if(!group.length)return "";
+    const pending=group.filter(mutasiTerbuka).length;
+    const qty=group.filter(m=>!mutasiTerbuka(m)).reduce((n,m)=>n+Number(m.qty),0);
+    const info=[qty&&qty+(k==="tukar"?" pasang":" unit")+" terverifikasi",pending&&pending+" catatan belum tuntas"].filter(Boolean).join(", ");
+    return '<div style="font-weight:600;color:'+(pending?"#985107":"#413366")+'">'+nama+" · "+info+"</div>";
+  }).join("");
+}
+function ringkasanCetakVerifikasi(data,span,selisih){
+  if(!data.mutasi.length)return ringkasanCetakService(data,span,selisih);
+  return '<tr><td colspan="'+span+'" style="background:#f3effb;color:#39245b;padding:6px;text-align:left"><b>'+
+    esc(ringkasVerifikasi(data))+'</b><br>Skor mengikuti status baris saat audit. Lihat lampiran verifikasi barang.</td></tr>';
+}
+function lampiranVerifikasi(html,data,cabang,auditDate) {
+  if(data.error)throw new Error(data.error);
+  const service=denganLampiranService(html,data,cabang,auditDate);
+  if(!data.mutasi.length)return service;
+  const teks=x=>esc(isiService(x)||"—");
+  const tgl=v=>v?teks(v.split("-").reverse().join("/")):"—";
+  const transaksi=(m,arah)=>"<b>Adjust "+arah+"</b><br>"+teks(m["ref"+arah])+" · "+tgl(m["tanggal"+arah]);
+  const barang=(m,k)=>"<b>"+teks(m["nama"+k])+"</b><br>"+teks(m.jenis)+(m["sn"+k]?" · SN "+teks(m["sn"+k]):"");
+  const tabel=Object.entries(TUJUAN_MUTASI).map(([k,title])=>{
+    const items=data.mutasi.filter(m=>m.tujuan===k);
+    if(!items.length)return "";
+    const tukar=k==="tukar";
+    const rows=items.map(m=>{
+      const detail=tukar?barang(m,"In")+"<br>"+transaksi(m,"In"):
+        k==="inventaris"?teks(m.peruntukan)+"<br>Lokasi · "+teks(m.lokasi):
+        teks(m.kerusakan)+"<br>Bukti teknis · "+teks(m.buktiTeknis);
+      return '<tr><td><b>'+teks(m.baris)+'</b><br>'+Number(m.qty)+(tukar?" pasang":" unit")+
+        '</td><td>'+barang(m,"")+"<br>"+transaksi(m,"Out")+'</td><td>'+detail+
+        '</td><td><b style="color:'+(mutasiTerbuka(m)?"#925009":"#322358")+'">'+teks(HASIL_MUTASI[m.hasil])+
+        '</b><br>Persetujuan · '+teks(m.persetujuan)+(isiService(m.catatan)?"<br>"+teks(m.catatan):"")+'</td></tr>';
+    }).join("");
+    return '<table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:27%"><col style="width:29%"></colgroup>'+
+      '<thead><tr><th colspan="4" class="ba-mut-title">'+title+'</th></tr><tr><th>Baris stok</th><th>Barang keluar</th><th>'+
+      (tukar?"Barang masuk":k==="inventaris"?"Penggunaan":"Kerusakan")+'</th><th>Hasil pemeriksaan</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  }).join("");
+  const lampiran=`<style>
+    #ba-mut{break-before:page;page-break-before:always;font:10pt/1.45 Arial,sans-serif;color:#292244;padding:4mm 3mm;overflow-wrap:anywhere;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+    #ba-mut header{background:#2b2051;color:#fff;padding:13px;border-bottom:3px solid #efb439}
+    #ba-mut table{border-collapse:collapse;table-layout:fixed;width:100%;margin:14px 0;break-inside:auto}
+    #ba-mut thead{display:table-header-group} #ba-mut tr{break-inside:avoid;page-break-inside:avoid}
+    #ba-mut td,#ba-mut th{font:9pt/1.4 Arial,sans-serif;padding:7px 5px;text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:normal;border-bottom:1px solid #dcd8ea}
+    #ba-mut th{font-weight:bold;background:#f2effa;color:#322358} #ba-mut .ba-mut-title{color:white;background:#422d6f}
+    </style><section id="ba-mut"><header><b style="font-size:14pt">Lampiran verifikasi barang</b><br>${teks(cabang)} · Audit ${tgl(auditDate)}</header>
+    <p>${teks(ringkasVerifikasi({...data,total:0}))}</p>${tabel}
+    <p>Skor mengikuti kondisi awal saat audit.${data.mutasi.some(m=>m.tujuan==="tukar")?" Satu pasangan Adjust Out dan Adjust In dihitung sebagai satu pertukaran.":""}${data.tertunda?" Catatan belum tuntas tidak termasuk jumlah terverifikasi.":""}</p></section>`;
+  const idx=service.toLowerCase().lastIndexOf("</body");
+  return idx<0?service+lampiran:service.slice(0,idx)+lampiran+service.slice(idx);
 }
 
 // Satu baris Stock Opname berstatus "Selisih" bisa memuat BEBERAPA barang (row.barang = [{nama,
@@ -334,16 +497,16 @@ export default function BeritaAcara({ profile }) {
   const [invFilter, setInvFilter] = useState("all"); // "all" | "rusak"
 
   const barisStokBA = [...stockKat1, ...stockKat2];
-  const serviceBA = rekapService(barisStokBA, auditDate);
+  const verifikasiBA = rekapVerifikasi(barisStokBA, auditDate);
   const jumlahSelisihBA = barisStokBA.filter(r => r.status === "Selisih").length;
   const skorStokBA = barisStokBA.length
     ? Math.round(100 * (barisStokBA.length - jumlahSelisihBA) / barisStokBA.length) : 0;
-  const filterAktif = jumlahSelisihBA && !serviceBA.error ? stockFilter : "all";
+  const filterAktif = jumlahSelisihBA && !verifikasiBA.error ? stockFilter : "all";
 
-  function blokirServiceBelumValid() {
-    if (tidakVisit || !serviceBA.error) return false;
+  function blokirVerifikasiBelumValid() {
+    if (tidakVisit || !verifikasiBA.error) return false;
     setStockFilter("all");
-    document.getElementById("ba-service-error")?.scrollIntoView({ block: "center" });
+    document.getElementById("ba-verifikasi-error")?.scrollIntoView({ block: "center" });
     return true;
   }
 
@@ -548,6 +711,9 @@ export default function BeritaAcara({ profile }) {
     setter(prev => prev.map((r, idx) => {
       if (idx !== i) return r;
       const next = { ...r, [field]: val };
+      if ((field === "nama" || field === "status") && daftarMutasi(r).length) {
+        next.verifikasiBarang = daftarMutasi(r).map(m => ({...m,verifikasiPada:""}));
+      }
       if (field === "nama" && daftarService(r).length) {
         next.barangService = daftarService(r).map(s => ({ ...s, verifikasiPada: "" }));
       }
@@ -718,7 +884,7 @@ export default function BeritaAcara({ profile }) {
   async function saveRecord() {
     if (!canEdit) { setError("Kamu tidak punya izin untuk menyimpan."); return; }
     if (!auditDate) { setError("Tanggal audit wajib diisi."); return; }
-    if (blokirServiceBelumValid()) return;
+    if (blokirVerifikasiBelumValid()) return;
     for (const row of [...stockKat1, ...stockKat2].filter((r) => r.nexa)) {
       if (row.nexa.branchId !== selectedBranch.id || row.nexa.date.slice(0, 7) !== viewPeriod || row.nexa.date > auditDate) {
         setError(`${row.nexa.code}: cabang/periode/tanggal sumber tidak sesuai BA. Periksa tanggal audit atau hapus impor yang tidak sesuai.`); return;
@@ -990,7 +1156,7 @@ export default function BeritaAcara({ profile }) {
   }
   async function buatLaporanKunjungan() {
     if (!selectedBranch || !auditDate) return;
-    if (blokirServiceBelumValid()) return;
+    if (blokirVerifikasiBelumValid()) return;
     setBuatLaporanLoading(true);
     setError(null);
     setLaporanKunjunganDisalin(false);
@@ -1121,8 +1287,8 @@ export default function BeritaAcara({ profile }) {
 
       baris.push("📝 *Berita Acara*");
       baris.push(`- *Stock Opname:* ${stockLengkap} Lengkap, ${stockSelisih.length} Selisih`);
-      if (serviceBA.items.length && !tidakVisit) {
-        baris.push("  • Kelengkapan stok " + skorStokBA + "% · " + ringkasService(serviceBA) + ". Service terverifikasi tidak mengurangi skor.");
+      if (verifikasiBA.ada && !tidakVisit) {
+        baris.push("  • Kelengkapan stok " + skorStokBA + "% · " + ringkasVerifikasi(verifikasiBA) + ".");
       }
       // Teks WhatsApp: daftar singkat apa saja yang selisih (nama barang + jumlah, tanpa harga),
       // maksimal 10 baris. Rincian lengkap (kategori, harga) ada di PDF dan slide Daftar Selisih Barang.
@@ -1187,7 +1353,7 @@ export default function BeritaAcara({ profile }) {
 
   async function exportPDF() {
     if (!selectedBranch) { setError("Cabang belum kepilih \u2014 nggak bisa cetak PDF."); return; }
-    if (blokirServiceBelumValid()) return;
+    if (blokirVerifikasiBelumValid()) return;
     if (!selectedEntryId && [...stockKat1, ...stockKat2].some((r) => r.nexa)) { setError("Simpan BA terlebih dahulu untuk memperoleh nomor referensi acuan adjust stock."); return; }
     const printDate = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
 
@@ -1251,7 +1417,7 @@ export default function BeritaAcara({ profile }) {
         return `<tr>
           <td style="font-weight:600;">${esc(r.nama) || "\u2014"}</td>
           <td class="${isBad ? "status-bad" : "status-ok"}">${isBad ? "SELISIH" : "LENGKAP"}</td>
-          <td>${[isBad && daftarService(r).length && adaDetailSelisih(r) ? teksSelisihList(r).map(esc).join("<br>") : "", esc(r.keterangan), catatanService(r)].filter(Boolean).join(" ") || "-"}</td>
+          <td>${[isBad && (daftarService(r).length || daftarMutasi(r).length) && adaDetailSelisih(r) ? teksSelisihList(r).map(esc).join("<br>") : "", esc(r.keterangan), catatanVerifikasi(r)].filter(Boolean).join(" ") || "-"}</td>
         </tr>`;
       }).join("") || `<tr><td colspan="3" style="text-align:center;color:#999;padding:10px;">Tidak ada baris diisi</td></tr>`;
       return `<tr class="kat-row"><td colspan="3">${esc(title)}</td></tr>${body}`;
@@ -1341,7 +1507,7 @@ export default function BeritaAcara({ profile }) {
         return `<tr><td>${i === 0 ? `<b>${esc(judul.toUpperCase())}</b>` : ""}</td>`
           + `<td>${esc(r.nama).toUpperCase() || "\u2014"}</td>`
           + `<td class="${bad ? "k-bad" : "k-ok"}">${bad ? "SELISIH" : "LENGKAP"}</td>`
-          + `<td>${[bad && adaDetailSelisih(r) ? teksSelisihList(r).map(esc).join("<br>") : "", esc(r.keterangan)].filter(Boolean).join(" \u2014 ") + catatanService(r) || "-"}</td></tr>`;
+          + `<td>${[bad && adaDetailSelisih(r) ? teksSelisihList(r).map(esc).join("<br>") : "", esc(r.keterangan)].filter(Boolean).join(" \u2014 ") + catatanVerifikasi(r) || "-"}</td></tr>`;
       }).join("");
       const stokBarisBase = barisStok("Kategori 1", stockKat1) + barisStok("Kategori 2", stockKat2);
       const stokNilaiTotal = [...stockKat1, ...stockKat2].filter((r) => r.status === "Selisih").reduce((s2, r) => s2 + nilaiSelisihRow(r), 0);
@@ -1349,7 +1515,7 @@ export default function BeritaAcara({ profile }) {
         ? `<tr><td colspan="4" style="text-align:right;font-weight:800;color:#a32020">TOTAL NILAI SELISIH: Rp${stokNilaiTotal.toLocaleString("id-ID")}</td></tr>`
         : "";
       const stokBarisHtml = stokBarisBase
-        ? stokBarisBase + stokTotalRow + ringkasanCetakService(serviceBA, 4, stockSelisihCount)
+        ? stokBarisBase + stokTotalRow + ringkasanCetakVerifikasi(verifikasiBA, 4, stockSelisihCount)
         : `<tr><td colspan="4" style="text-align:center;color:#999;padding:9px">Tidak ada baris diisi</td></tr>`;
 
       // Kelas warnanya WAJIB k-ok/k-bad: gaya cetak format baru hanya
@@ -1392,7 +1558,7 @@ export default function BeritaAcara({ profile }) {
       });
       const winBaru = window.open("", "_blank");
       if (!winBaru) { setError("Popup diblokir browser. Izinkan popup untuk mencetak PDF."); return; }
-      winBaru.document.write(denganLampiranService(htmlBaru, serviceBA, selectedBranch.name, auditDate));
+      winBaru.document.write(lampiranVerifikasi(htmlBaru, verifikasiBA, selectedBranch.name, auditDate));
       winBaru.document.close();
       return;
     }
@@ -1623,7 +1789,7 @@ export default function BeritaAcara({ profile }) {
               <tbody>
                 ${stockTable("Kategori 1", stockKat1)}
                 ${stockTable("Kategori 2", stockKat2)}
-                ${ringkasanCetakService(serviceBA, 3, stockSelisihCount)}
+                ${ringkasanCetakVerifikasi(verifikasiBA, 3, stockSelisihCount)}
               </tbody>
             </table>
           </div>
@@ -1724,7 +1890,7 @@ export default function BeritaAcara({ profile }) {
 
     const win = window.open("", "_blank");
     if (!win) { setError("Popup diblokir browser. Izinkan popup untuk mencetak PDF."); return; }
-    win.document.write(denganLampiranService(html, serviceBA, selectedBranch.name, auditDate));
+    win.document.write(lampiranVerifikasi(html, verifikasiBA, selectedBranch.name, auditDate));
     win.document.close();
     } catch (err) {
       console.error("Gagal generate PDF Berita Acara:", err);
@@ -1993,15 +2159,15 @@ export default function BeritaAcara({ profile }) {
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, background: "var(--surface-alt)", border: "1px solid var(--border)", borderRadius: 10, padding: "10px 16px", marginBottom: 16 }}>
                   <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-secondary)" }}>
                     {allRows.length} baris stok &middot; {selisihCount} baris selisih{allRows.some(r => r.status === "Di luar filter") ? " sesuai filter" : ""}
-                    {serviceBA.error ? <span id="ba-service-error" role="alert" style={{ display: "block", marginTop: 6, color: "var(--danger-text)" }}>
-                      Selesaikan verifikasi sebelum menyimpan atau mencetak. {serviceBA.error}
-                    </span> : serviceBA.total > 0 && <span style={{ display: "block", marginTop: 6 }}>
-                      {ringkasService(serviceBA)} · Tidak mengurangi skor
+                    {verifikasiBA.error ? <span id="ba-verifikasi-error" role="alert" style={{ display: "block", marginTop: 6, color: "var(--danger-text)" }}>
+                      Selesaikan verifikasi sebelum menyimpan atau mencetak. {verifikasiBA.error}
+                    </span> : verifikasiBA.ada && <span style={{ display: "block", marginTop: 6 }}>
+                      {ringkasVerifikasi(verifikasiBA)}
                     </span>}
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontSize: 20, fontWeight: 800, color: selisihCount > 0 ? "#a32020" : "#1a9e6e" }}>{serviceBA.error || !allRows.length ? "—" : skorStokBA + "%"}</span>
-                    {selisihCount > 0 && !serviceBA.error && (
+                    <span style={{ fontSize: 20, fontWeight: 800, color: selisihCount > 0 ? "#a32020" : "#1a9e6e" }}>{verifikasiBA.error || !allRows.length ? "—" : skorStokBA + "%"}</span>
+                    {selisihCount > 0 && !verifikasiBA.error && (
                       <div style={{ display: "flex", gap: 4, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, padding: 3 }}>
                         <button onClick={() => setStockFilter("all")} style={{ border: "none", background: stockFilter === "all" ? "#7c3aed" : "transparent", color: stockFilter === "all" ? "#fff" : "var(--text-secondary)", fontSize: 11, fontWeight: 600, padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}>Semua ({allRows.length})</button>
                         <button onClick={() => setStockFilter("selisih")} style={{ border: "none", background: stockFilter === "selisih" ? "#a32020" : "transparent", color: stockFilter === "selisih" ? "#fff" : "var(--text-secondary)", fontSize: 11, fontWeight: 600, padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}>Selisih ({selisihCount})</button>
@@ -2016,9 +2182,9 @@ export default function BeritaAcara({ profile }) {
             <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 20, marginBottom: 16 }}>
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>📦 Audit Stock Opname</div>
               <div style={{ fontSize: 12, lineHeight: 1.55, color: "var(--text-secondary)", marginBottom: 14 }}>
-                Untuk stok toko yang sedang diservis, pilih <b>+ Barang Service</b> pada baris terkait.
-                Jika seluruh unit sesuai dan bukti sudah diperiksa, pilih <b>Lengkap</b>.
-                Pilih <b>Selisih</b> hanya bila masih ada selisih stok.
+                Pilih <b>+ Verifikasi Barang</b> untuk mencatat service, pengalihan inventaris, barang rusak atau pertukaran.
+                Status <b>Lengkap</b> atau <b>Selisih</b> mengikuti kondisi saat pemeriksaan. Transaksi dicatat manual dari Nexa.
+
               </div>
 
               {[...stockKat1, ...stockKat2].some((r) => r.nexa) && <p style={{ fontSize: 12, overflowWrap: "anywhere" }}>Referensi acuan adjust stock: <b>{nexaBaReference(selectedEntryId)}</b></p>}
@@ -2119,6 +2285,105 @@ export default function BeritaAcara({ profile }) {
   );
 }
 
+function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
+  const list=daftarMutasi(row);
+  const services=daftarService(row);
+  if(!canEdit&&!list.length&&!services.length)return null;
+  const setList=items=>onUpdate("verifikasiBarang",items);
+  const ubah=(i,patch)=>setList(list.map((m,j)=>i===j?{...m,verifikasiPada:"",...patch}:m));
+  const tambah=(event,k)=>{
+    const menu=event.currentTarget.closest("details");
+    if(menu)menu.open=false;
+    const jenis=/laptop|notebook/i.test(row.nama)?"Laptop":"Aksesori";
+    if(k==="service")onUpdate("barangService",[...services,serviceBaru(services[services.length-1]?.jenis||jenis)]);
+    else setList([...list,mutasiBaru(k,jenis)]);
+  };
+  const input={width:"100%",minWidth:0,fontSize:12,boxSizing:"border-box"};
+  const lbl={display:"grid",gap:5,alignContent:"start",minWidth:0,fontSize:12,color:"var(--text-secondary)"};
+  const grid={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,175px),1fr))",gap:10};
+  const small={fontSize:12,lineHeight:1.55,color:"var(--text-secondary)"};
+  const button={fontSize:12,padding:"7px 10px",textAlign:"left",whiteSpace:"normal"};
+  return <div style={{display:"grid",gap:9,gridColumn:"1 / -1",minWidth:0,gridTemplateColumns:"minmax(0,1fr)"}}>
+    {!!services.length&&<EditorService row={row} auditDate={auditDate} canEdit={canEdit} onChange={items=>onUpdate("barangService",items)}/>}
+    {list.map((m,i)=>{
+      const tukar=m.tujuan==="tukar";
+      const perUnit=m.jenis==="Laptop"||!!isiService(m.sn)||(tukar&&!!isiService(m.snIn));
+      const masalah=cekMutasi(m,auditDate);
+      const cocok=!selisihSaatAudit(m)||row.status==="Selisih";
+      const sudah=!masalah&&cocok&&m.verifikasiPada===auditDate;
+      const tunda=mutasiTerbuka(m);
+      const status=!sudah?"Perlu konfirmasi":tunda?"Belum tuntas":m.hasil==="koreksi"?"Koreksi terverifikasi":"Terverifikasi";
+      const field=(label,key,opts={})=><label style={lbl}>{label}
+        <input className="input" style={input} maxLength={160} value={m[key]??""} disabled={!canEdit}
+          onChange={e=>ubah(i,{[key]:e.target.value})} {...opts}/>
+      </label>;
+      const identity=(masuk=false)=>{
+        const k=masuk?"In":"",arah=masuk?"In":"Out";
+        return <div style={{display:"grid",gap:8}}>
+          <strong style={{fontSize:12.5}}>{masuk?"Barang masuk · Adjust In":"Barang keluar · Adjust Out"}</strong>
+          <div style={grid}>
+            {field("Nama dan tipe barang","nama"+k,{maxLength:120})}
+            {field(m.jenis==="Laptop"?"Nomor seri (SN)":"SN jika ada","sn"+k,{maxLength:90})}
+            {field("Nomor Adjust "+arah+" di Nexa","ref"+arah)}
+            {field("Tanggal Adjust "+arah,"tanggal"+arah,{type:"date",max:m.hasil==="sesuai"?auditDate:undefined})}
+          </div>
+        </div>;
+      };
+      return <div key={i} style={{minWidth:0,display:"grid",gap:13,borderRadius:10,padding:14,background:"var(--surface)",border:"1px solid var(--border)"}}>
+        <div style={{display:"flex",alignItems:"center",flexWrap:"wrap",gap:9}}>
+          <b style={{fontSize:13}}>{TUJUAN_MUTASI[m.tujuan]} · {i+1}</b>
+          <span style={{...small,color:sudah&&!tunda?"var(--success-text,#16a478)":"var(--text-secondary)"}}>{status}</span>
+          {canEdit&&<button className="btn-ghost" type="button" style={{...button,marginLeft:"auto"}} onClick={()=>{
+            if(window.confirm("Hapus catatan ini dari Berita Acara? Transaksi Nexa tetap tersimpan."))setList(list.filter((_,j)=>j!==i));
+          }}>Hapus</button>}
+        </div>
+        <div style={grid}>
+          <label style={lbl}>Jenis barang
+            <select className="input" style={input} value={m.jenis} disabled={!canEdit} onChange={e=>ubah(i,{jenis:e.target.value})}>
+              <option>Laptop</option><option>Aksesori</option>
+            </select>
+          </label>
+          {field(tukar?"Jumlah pasang (keluar = masuk)":"Jumlah unit","qty",{type:"number",min:1,step:1,max:perUnit?1:undefined,disabled:!canEdit||(perUnit&&Number(m.qty)===1)})}
+          <label style={lbl}>Hasil pemeriksaan
+            <select className="input" style={input} disabled={!canEdit} value={m.hasil} onChange={e=>ubah(i,{hasil:e.target.value})}>
+              <option value="">Pilih kondisi</option>
+              {Object.entries(HASIL_MUTASI).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+        </div>
+        {tukar&&<div style={small}>Catat dua sisi pertukaran dalam satu formulir. Untuk barang dengan SN, tambahkan satu pasangan per catatan.</div>}
+        {identity()}
+        {tukar?identity(true):<div style={grid}>{m.tujuan==="inventaris"?<>
+          {field("Peruntukan inventaris","peruntukan")}{field("Lokasi penggunaan","lokasi")}
+        </>:<>
+          {field("Kerusakan dan alasan tidak bisa diservis","kerusakan")}{field("Referensi hasil pemeriksaan teknis","buktiTeknis")}
+        </>}</div>}
+        <div style={grid}>
+          {field("Referensi persetujuan","persetujuan")}
+          {field(m.hasil==="sesuai"?"Catatan (opsional)":"Kondisi awal dan tindak lanjut","catatan",{maxLength:350})}
+        </div>
+        {tunda&&<div style={small}>Isi bukti yang sudah tersedia dan jelaskan yang masih kurang. Catatan ini tidak masuk jumlah terverifikasi.</div>}
+        {selisihSaatAudit(m)&&<div style={{...small,color:"var(--danger-text)"}}>Pilih Selisih pada baris stok dan isi detail selisih awal. Koreksi tetap dicatat sebagai tindak lanjut.</div>}
+        <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5}}>
+          <input type="checkbox" checked={sudah} disabled={!canEdit||!!masalah||!cocok}
+            onChange={e=>ubah(i,{verifikasiPada:e.target.checked?auditDate:""})}/>
+          {tunda?"Saya sudah mencatat kondisi dan bukti yang perlu ditindaklanjuti.":tukar?"Saya sudah mencocokkan kedua barang, jumlah, bukti dan transaksi Adjust Out serta Adjust In di Nexa.":"Saya sudah mencocokkan barang, jumlah, bukti dan transaksi Adjust Out di Nexa."}
+        </label>
+        {masalah&&<div style={small}>{masalah}</div>}
+      </div>;
+    })}
+    {canEdit&&<details>
+      <summary style={{cursor:"pointer",fontSize:12.5,fontWeight:600,padding:"5px 0",listStyle:"none",width:"fit-content"}}>+ Verifikasi Barang</summary>
+      <div style={{...grid,marginTop:6}}>
+        {[["service","Service","Status Service di Nexa"],["inventaris","Alih inventaris","Adjust Out"],["rusak","Rusak tidak bisa diservis","Adjust Out"],["tukar","Barang tertukar","Adjust Out + Adjust In"]].map(([k,label,info])=>
+          <button type="button" key={k} className="btn-ghost" style={{...button,display:"grid",gap:2,justifyItems:"start"}} onClick={e=>tambah(e,k)}>
+            <b>{label}</b><span style={small}>{info}</span>
+          </button>)}
+      </div>
+    </details>}
+  </div>;
+}
+
 function EditorService({ row, auditDate, canEdit, onChange }) {
   const list = daftarService(row);
   if (!canEdit && !list.length) return null;
@@ -2131,7 +2396,7 @@ function EditorService({ row, auditDate, canEdit, onChange }) {
     <div style={{ gridColumn: "1 / -1", minWidth: 0, display: "grid", gridTemplateColumns: "minmax(0,1fr)", gap: 8 }}>
       {list.length > 0 && <div style={{ fontSize: 12, lineHeight: 1.55, color: "var(--text-secondary)" }}>
         <b>Barang service</b> · Satu nomor seri per unit. Gabungkan aksesori tanpa SN hanya jika tipe, posisi, dan buktinya sama.
-        {row.status === "Selisih" && <div style={{ color: "var(--danger-text)" }}>Baris ini masih mengurangi skor. Isi detail selisih di atas hanya untuk barang lain yang kurang. Jika semua sudah sesuai, pilih Lengkap.</div>}
+        {row.status === "Selisih" && <div style={{ color: "var(--danger-text)" }}>Baris ini mengurangi skor. Isi detail selisih awal di atas. Pisahkan unit service yang sudah sesuai.</div>}
       </div>}
       {list.map((s,i) => {
         const masalah = masalahService(s, auditDate);
@@ -2183,10 +2448,6 @@ function EditorService({ row, auditDate, canEdit, onChange }) {
           </div>
         );
       })}
-      {canEdit && <div><button type="button" className="btn-ghost" style={tombol}
-        onClick={() => onChange([...list, serviceBaru(list[list.length-1]?.jenis || (/laptop|notebook/i.test(row.nama) ? "Laptop" : "Aksesori"))])}>
-        + Barang Service
-      </button></div>}
     </div>
   );
 }
@@ -2227,14 +2488,18 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
               </div>
             );
             const isSelisih = row.status === "Selisih";
-            const adaService = daftarService(row).length > 0;
+            const adaVerifikasi = daftarService(row).length > 0 || daftarMutasi(row).length > 0;
             return (
               <div key={i} className="ba-stok-manual" style={{ gap: 8, alignItems: "center", background: "var(--surface-alt)", padding: "10px 10px 10px 12px", borderRadius: 8, borderLeft: `3px solid ${isSelisih ? "#a32020" : "#1a9e6e55"}` }}>
                 <input className="input" placeholder="Nama Barang/Brand" value={row.nama} disabled={!canEdit} onChange={(e) => onUpdate(i, "nama", e.target.value)} style={{ fontSize: 12.5 }} />
                 {row.status === "Di luar filter" ? <span className="stock-pill">Di luar filter</span> : <StatusToggle
                   value={row.status}
                   onChange={(v) => {
-                    if (adaService && isSelisih && v === "Lengkap" && adaDetailSelisih(row) &&
+                    if (v==="Lengkap" && daftarMutasi(row).some(selisihSaatAudit)) {
+                      window.alert("Ada selisih saat audit. Periksa hasil verifikasi dan detail selisih sebelum mengubah status.");
+                      return;
+                    }
+                    if (adaVerifikasi && isSelisih && v === "Lengkap" && adaDetailSelisih(row) &&
                         !window.confirm("Detail selisih baris ini tidak akan dihitung. Sudah dipastikan tidak ada barang lain yang selisih?")) return;
                     onUpdate(i, "status", v);
                   }}
@@ -2244,7 +2509,7 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
                 />}
                 <input className="input" placeholder="Keterangan" value={row.keterangan} disabled={!canEdit} onChange={(e) => onUpdate(i, "keterangan", e.target.value)} style={{ fontSize: 12.5 }} />
                 {canEdit && <span onClick={() => {
-                  if (!adaService || window.confirm("Hapus baris stok beserta semua rincian service di dalamnya?")) onRemove(i);
+                  if (!adaVerifikasi || window.confirm("Hapus baris stok beserta semua rincian verifikasi di dalamnya?")) onRemove(i);
                 }} style={{ cursor: "pointer", color: "var(--danger-text)", fontSize: 18, textAlign: "center" }}>&times;</span>}
                 {isSelisih && (() => {
                   const daftar = daftarBarangSelisih(row);
@@ -2268,8 +2533,8 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
                     </div>
                   );
                 })()}
-                {row.status !== "Di luar filter" && <EditorService row={row} auditDate={auditDate} canEdit={canEdit}
-                  onChange={list => onUpdate(i, "barangService", list)} />}
+                {row.status !== "Di luar filter" && <EditorVerifikasi row={row} auditDate={auditDate} canEdit={canEdit}
+                  onUpdate={(key,items) => onUpdate(i,key,items)} />}
               </div>
             );
           })}
