@@ -181,10 +181,11 @@ const LOKASI_BA = {
   lain:"Di lokasi lain", tidak:"Belum ditemukan",
 };
 const REKON_BA = {
-  cocok:"Identitas dan jumlah cocok setelah ditelusuri",
-  selisih:"Ada selisih saat pemeriksaan",
-  koreksi:"Selisih saat pemeriksaan, sudah dikoreksi",
-  cek:"Masih perlu klarifikasi",
+  cocok:"Fisik tersedia dan sesuai sistem",
+  luar:"Fisik di lokasi lain dengan bukti terverifikasi",
+  cek:"Keberadaan barang masih perlu dikonfirmasi",
+  selisih:"Selisih aktual",
+  koreksi:"Selisih aktual yang telah dikoreksi",
 };
 const EKSEKUSI_BA = {
   belum:"Belum diproses", selesai:"Sudah tercatat di Nexa",
@@ -192,6 +193,38 @@ const EKSEKUSI_BA = {
 };
 const baruBA=m=>Object.prototype.hasOwnProperty.call(m,"tahapBA");
 const eksternalBA=m=>["kirim","pusat","lain"].includes(m.posisiBA);
+// Tampilan memisahkan pemeriksaan di toko dan di luar toko. Keduanya memakai
+// nilai "cocok" di data lama agar salinan BA yang sudah tersimpan tetap terbaca.
+const pilihanFisik=m=>m.rekonBA==="cocok"&&eksternalBA(m)?"luar":m.rekonBA;
+const lokasiGabungan=m=>m.posisiBA==="lain"&&!Object.prototype.hasOwnProperty.call(m,"lokasiLain");
+function masalahBukti(m){
+  if(m.rekonBA!=="cocok")return null;
+  if(!m.posisiBA||m.posisiBA==="tidak")return ["posisiBA","Periksa posisi barang sebelum menyatakan stok sesuai."];
+  if(!eksternalBA(m))return null;
+  if(m.posisiBA==="lain"&&!lokasiGabungan(m)&&!isiService(m.lokasiLain))return ["lokasiLain","Isi nama lokasi tempat barang berada."];
+  if(!isiService(m.buktiKirim)||(isiService(m.lokasiLain)&&kunciSN(m.buktiKirim)===kunciSN(m.lokasiLain))||
+    (isiService(m.nomorBA)&&kunciSN(m.buktiKirim)===kunciSN(m.nomorBA)))
+    return ["buktiKirim","Isi referensi resi, surat jalan, atau bukti serah terima. Nama lokasi dan nomor BA pengajuan saja belum cukup."];
+  if(m.posisiBA==="pusat"&&!isiService(m.buktiTerima))return ["buktiTerima","Isi bukti penerimaan pusat. Jika baru ada bukti kirim, pilih Dikirim ke pusat."];
+  return null;
+}
+function hambatanLengkap(row){
+  return daftarMutasi(row).flatMap((m,i)=>{
+    const selisih=selisihSaatAudit(m);
+    const masalah=baruBA(m)&&row.status==="Selisih"&&lokasiGabungan(m)&&m.rekonBA==="cocok"?
+      ["lokasiLain","Pisahkan nama lokasi dan referensi bukti sebelum memilih Lengkap."]:baruBA(m)?masalahBukti(m):null;
+    if(!selisih&&!masalah)return [];
+    const jenis=TUJUAN_MUTASI[m.tujuan]||"Verifikasi";
+    const label=jenis+" "+(i+1)+(isiService(m.nama)?" · "+m.nama:"");
+    const kondisi=baruBA(m)?REKON_BA[pilihanFisik(m)]:HASIL_MUTASI[m.hasil];
+    const pesan=selisih?"Pilihan “"+kondisi+"” mempertahankan status Selisih. Jika pilihan itu keliru, periksa kembali hasil pencocokan.":masalah[1];
+    return [{i,label,pesan,key:selisih?(baruBA(m)?"rekonBA":"hasil"):masalah[0]}];
+  });
+}
+function fokusBukti(tombol,{i,key}){
+  const input=tombol?.closest?.(".ba-stok-manual")?.querySelector('[data-ba-verifikasi="'+i+'-'+key+'"]');
+  if(input){input.focus({preventScroll:true});input.scrollIntoView({block:"center",behavior:"smooth"});}
+}
 const adaOut=m=>["selesai","out"].includes(m.nexaBA);
 const adaIn=m=>m.tujuan==="tukar"&&["selesai","masuk"].includes(m.nexaBA);
 const waktuBA=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,10);
@@ -227,6 +260,17 @@ function butuhCatatan(m) {
 function ubahProses(m,patch){
   const n={...m,verifikasiPada:"",...patch};
   if(!baruBA(n))return n;
+  // Nilai lama memadukan lokasi dan bukti. Jangan menyimpulkan ada bukti dari nama lokasi.
+  if(lokasiGabungan(m)&&("rekonBA" in patch||"posisiBA" in patch||"lokasiLain" in patch||"buktiKirim" in patch)){
+    n.catatanLokasiLama=m.buktiKirim||"";
+    n.lokasiLain=patch.lokasiLain??"";
+    n.buktiKirim=patch.buktiKirim??"";
+  }
+  if("posisiBA" in patch&&m.posisiBA!==n.posisiBA&&!("rekonBA" in patch)&&m.rekonBA==="cocok"&&
+    !(["kirim","pusat"].includes(m.posisiBA)&&["kirim","pusat"].includes(n.posisiBA)))n.rekonBA="";
+  if("posisiBA" in patch&&m.posisiBA!==n.posisiBA&&(m.posisiBA==="lain"||n.posisiBA==="lain")&&!("buktiKirim" in patch))n.buktiKirim="";
+  if(n.rekonBA==="luar")n.rekonBA="cocok";
+  if(n.posisiBA!=="lain")n.lokasiLain="";
   if(n.tahapBA==="belum"){n.nomorBA="";n.tanggalBA="";}
   if(n.tahapBA!=="setuju"){n.persetujuan="";n.tanggalCEO="";}
   if(!eksternalBA(n))n.buktiKirim="";
@@ -240,7 +284,7 @@ function cekProses(m,auditDate){
   const validDate=k=>tanggalValid(m[k])&&m[k]<=waktuBA();
   const opsi=(map,k)=>Object.prototype.hasOwnProperty.call(map,m[k]);
   if(!opsi(LOKASI_BA,"posisiBA"))return "Pilih posisi saat audit.";
-  if(!opsi(REKON_BA,"rekonBA"))return "Pilih hasil pencocokan stok.";
+  if(m.rekonBA==="luar"||!opsi(REKON_BA,"rekonBA"))return "Pilih hasil pencocokan stok.";
   if(!opsi(TAHAP_BA,"tahapBA"))return "Pilih tahap pengajuan.";
   if(!opsi(EKSEKUSI_BA,"nexaBA"))return "Pilih status transaksi Nexa.";
   if(m.tujuan!=="tukar"&&["out","masuk"].includes(m.nexaBA))return "Status sebagian hanya berlaku untuk pertukaran.";
@@ -249,11 +293,8 @@ function cekProses(m,auditDate){
     if(!ada("persetujuan")||!validDate("tanggalCEO"))return "Isi referensi dan tanggal persetujuan CEO.";
     if(m.tanggalCEO<m.tanggalBA)return "Tanggal persetujuan mendahului pengajuan.";
   }
-  if(m.rekonBA==="cocok"){
-    if(m.posisiBA==="tidak")return "Barang belum ditemukan. Periksa kembali hasil pencocokan.";
-    if(eksternalBA(m)&&!ada("buktiKirim"))return "Isi referensi bukti pengiriman atau serah terima, atau pilih Masih perlu klarifikasi.";
-    if(m.posisiBA==="pusat"&&!ada("buktiTerima"))return "Isi bukti penerimaan pusat atau pilih Dikirim ke pusat jika baru ada bukti kirim.";
-  }
+  const masalah=masalahBukti(m);
+  if(masalah)return masalah[1];
   if(m.rekonBA==="koreksi"&&(m.nexaBA!=="selesai"||m.tahapBA!=="setuju"))return "Koreksi belum lengkap. Catat selisih awal sampai persetujuan dan transaksi selesai.";
   for(const k of ["Out","In"]){
     if(!(k==="Out"?adaOut(m):adaIn(m)))continue;
@@ -268,8 +309,9 @@ function cekProses(m,auditDate){
 function infoProses(m){
   if(!baruBA(m))return "";
   const tanggal=t=>t?t.split("-").reverse().join("/"):"";
-  return [LOKASI_BA[m.posisiBA],m.buktiKirim&&"Bukti kirim / serah terima · "+m.buktiKirim,
-    m.buktiTerima&&"Diterima · "+m.buktiTerima,REKON_BA[m.rekonBA],
+  return [LOKASI_BA[m.posisiBA],m.posisiBA==="lain"&&m.lokasiLain,
+    m.buktiKirim&&(lokasiGabungan(m)?"Lokasi / bukti tercatat · ":"Bukti kirim / serah terima · ")+m.buktiKirim,
+    m.buktiTerima&&"Diterima · "+m.buktiTerima,lokasiGabungan(m)&&m.rekonBA==="cocok"?"Identitas dan jumlah cocok setelah ditelusuri":REKON_BA[pilihanFisik(m)],
     m.nomorBA&&"Pengajuan · "+m.nomorBA+" · "+tanggal(m.tanggalBA),
     m.tahapBA==="ceo"&&statusProses(m)==="Menunggu persetujuan CEO"?"Diketahui Area Manager":TAHAP_BA[m.tahapBA],
     m.tahapBA==="setuju"&&"Bukti CEO · "+m.persetujuan+" · "+tanggal(m.tanggalCEO),
@@ -284,7 +326,7 @@ function daftarMutasi(row) {
 function mutasiBaru(tujuan, jenis) {
   return {tujuan, jenis, nama:"", sn:"", qty:1, refOut:"", tanggalOut:"",
     persetujuan:"", hasil:"dokumen", catatan:"", verifikasiPada:"",
-    tahapBA:"",posisiBA:"",rekonBA:"",nexaBA:"",nomorBA:"",tanggalBA:"",tanggalCEO:"",buktiKirim:"",buktiTerima:"",
+    tahapBA:"",posisiBA:"",lokasiLain:"",rekonBA:"",nexaBA:"",nomorBA:"",tanggalBA:"",tanggalCEO:"",buktiKirim:"",buktiTerima:"",
     ...(tujuan==="inventaris" ? {peruntukan:"",lokasi:""} :
         tujuan==="rusak" ? {kerusakan:"",buktiTeknis:""} :
         {namaIn:"",snIn:"",refIn:"",tanggalIn:""})};
@@ -2439,19 +2481,20 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
       const tunda=mutasiTerbuka(m);
       const status=!sudah?"Perlu konfirmasi":baru?statusProses(m):tunda?"Belum tuntas":m.hasil==="koreksi"?"Koreksi terverifikasi":"Terverifikasi";
       const field=(label,key,opts={})=><label style={lbl}>{label}
-        <input className="input" style={input} maxLength={160} value={m[key]??""} disabled={!canEdit}
+        <input className="input" style={input} data-ba-verifikasi={i+"-"+key} maxLength={160} value={m[key]??""} disabled={!canEdit}
           onChange={e=>ubah(i,{[key]:e.target.value})} {...opts}/>
       </label>;
       const pilihan=(label,key,opsi)=><label style={{...lbl,...(["tahapBA","rekonBA"].includes(key)?{gridColumn:"1 / -1"}:{})}}>{label}
-        <select className="input" style={input} value={m[key]||""} disabled={!canEdit} onChange={e=>{
+        <select className="input" data-ba-verifikasi={i+"-"+key} style={input} value={(key==="rekonBA"?pilihanFisik(m):m[key])||""} disabled={!canEdit} onChange={e=>{
           const value=e.target.value;
           const next=ubahProses(m,{[key]:value});
-          const cleared=["refOut","tanggalOut","refIn","tanggalIn","tanggalCEO","persetujuan","nomorBA","tanggalBA","buktiKirim","buktiTerima"]
-            .some(k=>isiService(m[k])&&!isiService(next[k]));
+          const cleared=["refOut","tanggalOut","refIn","tanggalIn","tanggalCEO","persetujuan","nomorBA","tanggalBA","lokasiLain","buktiKirim","buktiTerima"]
+            .some(k=>isiService(m[k])&&!isiService(next[k])&&!(k==="buktiKirim"&&lokasiGabungan(m)));
           if(!cleared||window.confirm("Pilihan ini akan mengosongkan rincian yang tidak berlaku lagi. Lanjutkan?"))ubah(i,{[key]:value});
         }}>
           <option value="">Pilih</option>
-          {Object.entries(opsi).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          {Object.entries(opsi).map(([k,v])=><option key={k} value={k}
+            disabled={key==="rekonBA"&&((k==="luar"&&!eksternalBA(m))||(k==="cocok"&&m.posisiBA!=="toko"))}>{key==="rekonBA"&&k==="luar"&&lokasiGabungan(m)&&m.rekonBA==="cocok"?"Identitas dan jumlah cocok setelah ditelusuri (isian lama)":v}</option>)}
         </select>
       </label>;
       const transaksi=arah=><>
@@ -2485,7 +2528,7 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
           </label>
           {field(tukar?"Jumlah pasang (keluar = masuk)":"Jumlah unit","qty",{type:"number",min:1,step:1,max:perUnit?1:undefined,disabled:!canEdit||(perUnit&&Number(m.qty)===1)})}
           {!baru&&<label style={lbl}>Hasil pemeriksaan (catatan lama)
-            <select className="input" style={input} disabled={!canEdit} value={m.hasil} onChange={e=>ubah(i,{hasil:e.target.value})}>
+            <select className="input" data-ba-verifikasi={i+"-hasil"} style={input} disabled={!canEdit} value={m.hasil} onChange={e=>ubah(i,{hasil:e.target.value})}>
               <option value="">Pilih kondisi</option>
               {Object.entries(HASIL_MUTASI).map(([k,v])=><option key={k} value={k}>{v}</option>)}
             </select>
@@ -2515,11 +2558,14 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
             <strong style={{fontSize:13}}>Posisi dan kondisi saat audit</strong>
             <div style={{...grid,marginTop:8}}>
               {pilihan("Posisi barang","posisiBA",LOKASI_BA)}
-              {eksternalBA(m)&&field(m.posisiBA==="lain"?"Lokasi dan bukti serah terima":"Bukti kirim ke pusat (resi / surat jalan)","buktiKirim")}
+              {m.posisiBA==="lain"&&field("Nama lokasi","lokasiLain",{placeholder:"Nama kantor atau gudang"})}
+              {eksternalBA(m)&&field(m.posisiBA==="lain"?"Referensi bukti kirim / serah terima":"Bukti kirim ke pusat (resi / surat jalan)","buktiKirim",lokasiGabungan(m)?{value:""}:{})}
               {m.posisiBA==="pusat"&&field("Bukti penerimaan pusat","buktiTerima")}
               {pilihan("Pencocokan fisik dengan Nexa","rekonBA",REKON_BA)}
             </div>
-            {eksternalBA(m)&&<p style={small}>Cocokkan identitas, SN jika ada, jumlah, dan tujuan dengan dokumen pengiriman. BA pengajuan saja belum membuktikan barang sudah dikirim.</p>}
+            {(lokasiGabungan(m)||m.catatanLokasiLama)&&<p style={small}>Isian lokasi dan bukti sebelumnya · {lokasiGabungan(m)?m.buktiKirim:m.catatanLokasiLama}</p>}
+            {eksternalBA(m)&&<p style={small}>Cocokkan identitas, jumlah, tujuan dan SN jika ada dengan bukti kirim atau tanda terima. Nama lokasi dan BA pengajuan saja belum cukup.</p>}
+            {m.rekonBA==="cocok"&&!lokasiGabungan(m)&&!masalahBukti(m)&&<p style={small}>Jika semua unit di baris ini sudah cocok dan tidak ada selisih awal, pilih <b>Lengkap</b> pada baris stok. Tahap persetujuan tetap dicatat terpisah.</p>}
           </div>
           <div style={{borderTop:"1px solid var(--border)",paddingTop:10}}>
             <strong style={{fontSize:13}}>Pengajuan Adjust Stock</strong>
@@ -2559,7 +2605,7 @@ function EditorVerifikasi({row,canEdit,auditDate,onUpdate}){
         <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5}}>
           <input type="checkbox" checked={sudah} disabled={!canEdit||!!masalah||!cocok}
             onChange={e=>ubah(i,{verifikasiPada:e.target.checked?auditDate:""})}/>
-          {tunda?"Saya sudah mencatat kondisi dan bukti yang perlu ditindaklanjuti.":tukar?"Saya sudah mencocokkan kedua barang, jumlah, bukti dan transaksi Adjust Out serta Adjust In di Nexa.":"Saya sudah mencocokkan barang, jumlah, bukti dan transaksi Adjust Out di Nexa."}
+          {baru&&!lokasiGabungan(m)&&pilihanFisik(m)==="luar"?(tunda?"Saya sudah mencocokkan barang dan jumlah dengan bukti pengiriman atau serah terima. Proses administrasi masih perlu ditindaklanjuti.":"Saya telah memeriksa bukti pengiriman atau serah terima, identitas, jumlah, persetujuan dan transaksi terkait di Nexa."):tunda?"Saya sudah mencatat kondisi dan bukti yang perlu ditindaklanjuti.":tukar?"Saya sudah mencocokkan kedua barang, jumlah, bukti dan transaksi Adjust Out serta Adjust In di Nexa.":"Saya sudah mencocokkan barang, jumlah, bukti dan transaksi Adjust Out di Nexa."}
         </label>
         {masalah&&<div style={small}>{masalah}</div>}
       </div>;
@@ -2661,6 +2707,7 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <style>{`
             .ba-stok-manual {display:grid;grid-template-columns:minmax(0,1.6fr) auto minmax(0,1.8fr) auto;min-width:0}
+            .ba-stok-manual [data-ba-verifikasi]:focus {outline:2px solid #d59a2a;outline-offset:3px}
             .ba-stok-manual > input {min-width:0;width:100%;box-sizing:border-box}
             @media(max-width:720px) {
               .ba-stok-manual {grid-template-columns:minmax(0,1fr) auto}
@@ -2680,15 +2727,17 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
               </div>
             );
             const isSelisih = row.status === "Selisih";
+            const hambatan=hambatanLengkap(row);
             const adaVerifikasi = daftarService(row).length > 0 || daftarMutasi(row).length > 0;
             return (
               <div key={i} className="ba-stok-manual" style={{ gap: 8, alignItems: "center", background: "var(--surface-alt)", padding: "10px 10px 10px 12px", borderRadius: 8, borderLeft: `3px solid ${isSelisih ? "#a32020" : "#1a9e6e55"}` }}>
                 <input className="input" placeholder="Nama Barang/Brand" value={row.nama} disabled={!canEdit} onChange={(e) => onUpdate(i, "nama", e.target.value)} style={{ fontSize: 12.5 }} />
                 {row.status === "Di luar filter" ? <span className="stock-pill">Di luar filter</span> : <StatusToggle
                   value={row.status}
-                  onChange={(v) => {
-                    if (v==="Lengkap" && daftarMutasi(row).some(selisihSaatAudit)) {
-                      window.alert("Ada selisih saat audit. Periksa hasil verifikasi dan detail selisih sebelum mengubah status.");
+                  onChange={(v,tombol) => {
+                    if(v===row.status)return;
+                    if(v==="Lengkap"&&hambatan.length){
+                      fokusBukti(tombol,hambatan[0]);
                       return;
                     }
                     if (adaVerifikasi && isSelisih && v === "Lengkap" && adaDetailSelisih(row) &&
@@ -2703,6 +2752,13 @@ function StockSubSection({ title, rows, auditDate, canEdit, onAdd, onUpdate, onR
                 {canEdit && <span onClick={() => {
                   if (!adaVerifikasi || window.confirm("Hapus baris stok beserta semua rincian verifikasi di dalamnya?")) onRemove(i);
                 }} style={{ cursor: "pointer", color: "var(--danger-text)", fontSize: 18, textAlign: "center" }}>&times;</span>}
+                {hambatan.length>0&&<div role="status" style={{gridColumn:"1 / -1",padding:"10px 12px",background:"var(--surface)",borderRadius:8,fontSize:12.5,lineHeight:1.55}}>
+                  <strong>{row.nama||"Baris stok"} · {isSelisih?"Status Lengkap belum bisa dipilih":"Periksa sebelum menyimpan"}</strong>
+                  {hambatan.map(b=><div key={b.i} style={{marginTop:6,overflowWrap:"anywhere"}}>
+                    <b>{b.label}</b> · {b.pesan} {canEdit&&<button type="button" className="btn-ghost" style={{fontSize:12,padding:"3px 8px"}}
+                      onClick={e=>fokusBukti(e.currentTarget,b)}>Periksa isian</button>}
+                  </div>)}
+                </div>}
                 {isSelisih && (() => {
                   const daftar = daftarBarangSelisih(row);
                   const banyak = daftar.length > 1;
@@ -2742,7 +2798,7 @@ function StatusToggle({ value, onChange, disabled, okLabel, badLabel }) {
   const btnBase = { border: "none", cursor: disabled ? "default" : "pointer", fontSize: 11.5, fontWeight: 700, padding: "9px 12px", borderRadius: 7, whiteSpace: "nowrap", opacity: disabled ? 0.7 : 1 };
   return (
     <div style={{ display: "flex", gap: 4, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 9, padding: 3 }}>
-      <button type="button" disabled={disabled} onClick={() => onChange(okLabel)} style={{ ...btnBase, background: !isBad ? "#1a9e6e" : "transparent", color: !isBad ? "#fff" : "var(--text-faint)" }}>
+      <button type="button" disabled={disabled} onClick={e => onChange(okLabel,e?.currentTarget)} style={{ ...btnBase, background: !isBad ? "#1a9e6e" : "transparent", color: !isBad ? "#fff" : "var(--text-faint)" }}>
         &#10003; {okLabel}
       </button>
       <button type="button" disabled={disabled} onClick={() => onChange(badLabel)} style={{ ...btnBase, background: isBad ? "#a32020" : "transparent", color: isBad ? "#fff" : "var(--text-faint)" }}>
